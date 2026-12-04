@@ -26,7 +26,11 @@ Item {
         const now = nowRef || root.currentNow;
         const formatted = AgentUsageService.formatResetTime ? AgentUsageService.formatResetTime(resetStr, now) : resetStr;
         const parenMatch = formatted.match(/\(([^)]+)\)/);
-        if (parenMatch) return `(${parenMatch[1]})`;
+        if (parenMatch) {
+            // Strip a leading "in " so ISO-derived strings render as "(3h 13m)"
+            const inner = parenMatch[1].replace(/^\s*in\s+/i, "");
+            return `(${inner})`;
+        }
         if (formatted.toLowerCase().indexOf("resetting") !== -1 || formatted.toLowerCase().indexOf("soon") !== -1) {
             return `(${Translation.tr("soon")})`;
         }

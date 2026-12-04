@@ -125,6 +125,40 @@ Singleton {
         }
     }
 
+    // Parses Claude CLI reset strings like "Dec 4, 7:40pm (America/New_York)" or
+    // "Dec 5, 12pm (America/New_York)" into an ISO timestamp string.
+    // Returns "" if the string can't be parsed.
+    function parseCliResetToIso(resetStr) {
+        if (!resetStr || resetStr.length === 0) return ""
+        try {
+            // Strip trailing timezone parenthetical
+            const stripped = resetStr.replace(/\s*\([^)]*\)\s*$/, "").trim()
+            // Match "Mon D, H[:MM]am/pm"
+            const m = stripped.match(/^([A-Za-z]{3})\s+(\d{1,2}),\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)$/i)
+            if (!m) return ""
+            const monthNames = ["jan", "feb", "mar", "apr", "may", "jun",
+                                "jul", "aug", "sep", "oct", "nov", "dec"]
+            const month = monthNames.indexOf(m[1].toLowerCase())
+            if (month < 0) return ""
+            const day = parseInt(m[2], 10)
+            let hours = parseInt(m[3], 10) % 12
+            if (m[5].toLowerCase() === "pm") hours += 12
+            const minutes = m[4] ? parseInt(m[4], 10) : 0
+            const now = DateTime?.clock?.date ?? new Date()
+            // Use the current year; if the result lands in the future by more than
+            // a week, the reset likely belongs to the previous year (year rollover).
+            let year = now.getFullYear()
+            let d = new Date(year, month, day, hours, minutes, 0, 0)
+            if (d.getTime() - now.getTime() > 7 * 24 * 3600 * 1000) {
+                year -= 1
+                d = new Date(year, month, day, hours, minutes, 0, 0)
+            }
+            return d.toISOString()
+        } catch (e) {
+            return ""
+        }
+    }
+
     function load() {
         loadCached()
         refresh()
@@ -173,13 +207,13 @@ Singleton {
                 if (u.five_hour && typeof u.five_hour.utilization === "number") {
                     root.claudeSessionPercent = Math.round(u.five_hour.utilization)
                     if (u.five_hour.resets_at) {
-                        root.claudeSessionReset = formatResetTime(u.five_hour.resets_at)
+                        root.claudeSessionReset = u.five_hour.resets_at
                     }
                 }
                 if (u.seven_day && typeof u.seven_day.utilization === "number") {
                     root.claudeWeeklyPercent = Math.round(u.seven_day.utilization)
                     if (u.seven_day.resets_at) {
-                        root.claudeWeeklyReset = formatResetTime(u.seven_day.resets_at)
+                        root.claudeWeeklyReset = u.seven_day.resets_at
                     }
                 }
             }
@@ -281,14 +315,14 @@ Singleton {
                 if (sessionMatch) {
                     root.claudeSessionPercent = parseInt(sessionMatch[1])
                     if (sessionMatch[2]) {
-                        root.claudeSessionReset = sessionMatch[2].trim()
+                        root.claudeSessionReset = parseCliResetToIso(sessionMatch[2].trim())
                     }
                 }
                 const weekMatch = res.match(/Current week(?:\s*\([^)]+\))?:\s*(\d+)%\s*used(?:\s*·\s*resets\s*([^\n]+))?/i)
                 if (weekMatch) {
                     root.claudeWeeklyPercent = parseInt(weekMatch[1])
                     if (weekMatch[2]) {
-                        root.claudeWeeklyReset = weekMatch[2].trim()
+                        root.claudeWeeklyReset = parseCliResetToIso(weekMatch[2].trim())
                     }
                 }
             }
