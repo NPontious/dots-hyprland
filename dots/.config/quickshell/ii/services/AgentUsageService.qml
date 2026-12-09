@@ -37,6 +37,11 @@ Singleton {
     property string antigravity3pWeeklyReset: ""
     property real antigravity3p5hRemaining: 1.0
     property string antigravity3p5hReset: ""
+    property bool _agyTokenFileMissing: false
+    property bool _agyTierCacheMissing: false
+    property bool _agyKeyringSignedIn: false
+    property bool _agyAuthRejected: false
+    property bool _agyWatchReloadPending: false
 
     // Codex
     property bool codexAvailable: false
@@ -166,7 +171,7 @@ Singleton {
 
     function loadCached() {
         loadClaudeJson()
-        loadGeminiJson()
+        loadAgyJson()
         loadCodexJson()
     }
 
@@ -222,28 +227,63 @@ Singleton {
         }
     }
 
-    function loadGeminiJson() {
+    function clearAntigravityState() {
+        root.antigravitySignedIn = false
+        root.antigravityUser = ""
+        root.antigravityTier = ""
+        root.antigravityGeminiWeeklyRemaining = 1.0
+        root.antigravityGeminiWeeklyReset = ""
+        root.antigravityGemini5hRemaining = 1.0
+        root.antigravityGemini5hReset = ""
+        root.antigravity3pWeeklyRemaining = 1.0
+        root.antigravity3pWeeklyReset = ""
+        root.antigravity3p5hRemaining = 1.0
+        root.antigravity3p5hReset = ""
+    }
+
+    function loadAgyJson() {
+        if (root._agyAuthRejected) {
+            root.clearAntigravityState()
+            return
+        }
+
+        let hasFileToken = false
         try {
-            const raw = geminiAccountFileView.text()
-            if (raw && raw.length > 0) {
-                const parsed = JSON.parse(raw)
-                if (parsed.active && parsed.active.length > 0) {
-                    root.antigravityUser = parsed.active
-                    root.antigravitySignedIn = true
+            if (!root._agyTokenFileMissing) {
+                const raw = agyAuthFileView.text()
+                if (raw && raw.length > 0) {
+                    const parsed = JSON.parse(raw)
+                    const tok = parsed.token
+                    hasFileToken = Boolean((tok && (tok.access_token || tok.refresh_token)) || parsed.access_token || parsed.refresh_token)
+                    if (hasFileToken) {
+                        root._agyKeyringSignedIn = false
+                        root.antigravitySignedIn = true
+                        if (parsed.id_token_email) {
+                            root.antigravityUser = parsed.id_token_email
+                        }
+                    }
                 }
             }
         } catch (e) {
-            console.error("[AgentUsageService] Error reading cached google_accounts.json:", e)
+            console.error("[AgentUsageService] Error reading cached antigravity-oauth-token:", e)
+        }
+
+        if (!hasFileToken && !root._agyKeyringSignedIn) {
+            root.clearAntigravityState()
+            return
         }
 
         try {
-            const tierRaw = agyTierCacheView.text()
-            if (tierRaw && tierRaw.length > 0) {
-                const tierData = JSON.parse(tierRaw)
-                if (tierData.tier) root.antigravityTier = tierData.tier
-                if (tierData.email && !root.antigravityUser) {
-                    root.antigravityUser = tierData.email
-                    root.antigravitySignedIn = true
+            if (!root._agyTierCacheMissing) {
+                const tierRaw = agyTierCacheView.text()
+                if (tierRaw && tierRaw.length > 0) {
+                    const tierData = JSON.parse(tierRaw)
+                    if (tierData.tier && tierData.tier !== "Consumer") {
+                        root.antigravityTier = tierData.tier
+                    }
+                    if (tierData.email && !root.antigravityUser) {
+                        root.antigravityUser = tierData.email
+                    }
                 }
             }
         } catch (e) {}
@@ -331,43 +371,70 @@ Singleton {
         }
     }
 
-    function parseAgyOutput(output) {
-        if (!output || output.length === 0) return
-        try {
-            const data = JSON.parse(output)
-            root.antigravityAvailable = true
-            if (data.status === "SUCCESS" && data.command && data.command.data && data.command.data.groups) {
-                root.antigravitySignedIn = true
-                const groups = data.command.data.groups
-                for (let i = 0; i < groups.length; i++) {
-                    const grp = groups[i]
-                    const name = grp.name || ""
-                    const buckets = grp.buckets || []
-                    if (name.indexOf("Gemini") !== -1) {
-                        for (let j = 0; j < buckets.length; j++) {
-                            const b = buckets[j]
-                            if (b.window === "weekly" || (b.id && b.id.indexOf("weekly") !== -1)) {
-                                root.antigravityGeminiWeeklyRemaining = b.remaining_fraction !== undefined ? b.remaining_fraction : 1.0
-                                root.antigravityGeminiWeeklyReset = b.reset_time || ""
-                            } else if (b.window === "5h" || (b.id && b.id.indexOf("5h") !== -1)) {
-                                root.antigravityGemini5hRemaining = b.remaining_fraction !== undefined ? b.remaining_fraction : 1.0
-                                root.antigravityGemini5hReset = b.reset_time || ""
-                            }
+    function parseAgyUsagePayload(data) {
+        if (data && data.status === "SUCCESS" && data.command && data.command.data && data.command.data.groups) {
+            root.antigravitySignedIn = true
+            const groups = data.command.data.groups
+            for (let i = 0; i < groups.length; i++) {
+                const grp = groups[i]
+                const name = grp.name || ""
+                const buckets = grp.buckets || []
+                if (name.indexOf("Gemini") !== -1) {
+                    for (let j = 0; j < buckets.length; j++) {
+                        const b = buckets[j]
+                        if (b.window === "weekly" || (b.id && b.id.indexOf("weekly") !== -1)) {
+                            root.antigravityGeminiWeeklyRemaining = b.remaining_fraction !== undefined ? b.remaining_fraction : 1.0
+                            root.antigravityGeminiWeeklyReset = b.reset_time || ""
+                        } else if (b.window === "5h" || (b.id && b.id.indexOf("5h") !== -1)) {
+                            root.antigravityGemini5hRemaining = b.remaining_fraction !== undefined ? b.remaining_fraction : 1.0
+                            root.antigravityGemini5hReset = b.reset_time || ""
                         }
-                    } else if (name.indexOf("Claude") !== -1 || name.indexOf("GPT") !== -1) {
-                        for (let j = 0; j < buckets.length; j++) {
-                            const b = buckets[j]
-                            if (b.window === "weekly" || (b.id && b.id.indexOf("weekly") !== -1)) {
-                                root.antigravity3pWeeklyRemaining = b.remaining_fraction !== undefined ? b.remaining_fraction : 1.0
-                                root.antigravity3pWeeklyReset = b.reset_time || ""
-                            } else if (b.window === "5h" || (b.id && b.id.indexOf("5h") !== -1)) {
-                                root.antigravity3p5hRemaining = b.remaining_fraction !== undefined ? b.remaining_fraction : 1.0
-                                root.antigravity3p5hReset = b.reset_time || ""
-                            }
+                    }
+                } else if (name.indexOf("Claude") !== -1 || name.indexOf("GPT") !== -1) {
+                    for (let j = 0; j < buckets.length; j++) {
+                        const b = buckets[j]
+                        if (b.window === "weekly" || (b.id && b.id.indexOf("weekly") !== -1)) {
+                            root.antigravity3pWeeklyRemaining = b.remaining_fraction !== undefined ? b.remaining_fraction : 1.0
+                            root.antigravity3pWeeklyReset = b.reset_time || ""
+                        } else if (b.window === "5h" || (b.id && b.id.indexOf("5h") !== -1)) {
+                            root.antigravity3p5hRemaining = b.remaining_fraction !== undefined ? b.remaining_fraction : 1.0
+                            root.antigravity3p5hReset = b.reset_time || ""
                         }
                     }
                 }
             }
+        }
+    }
+
+    function parseAgyOutput(output) {
+        if (!output || output.length === 0) return
+        try {
+            const data = JSON.parse(output)
+            if (data.available !== undefined) {
+                root.antigravityAvailable = Boolean(data.available)
+                if (!data.signedIn) {
+                    root._agyKeyringSignedIn = false
+                    root._agyAuthRejected = !root._agyTokenFileMissing && !data.networkError
+                    if (!data.networkError) {
+                        root.clearAntigravityState()
+                    }
+                    return
+                }
+                root._agyAuthRejected = false
+                root.antigravitySignedIn = true
+                if (root._agyTokenFileMissing) {
+                    root._agyKeyringSignedIn = true
+                }
+                if (data.email) root.antigravityUser = data.email
+                if (data.tier) root.antigravityTier = data.tier
+                if (data.networkError || !data.usage) return
+                parseAgyUsagePayload(data.usage)
+                return
+            }
+
+            // Fallback for raw `agy -p /usage --output-format json` payload
+            root.antigravityAvailable = true
+            parseAgyUsagePayload(data)
         } catch (e) {
             console.error("[AgentUsageService] Error parsing agy output:", e)
         }
@@ -427,9 +494,8 @@ Singleton {
         if (root.claudeAvailable && !claudeProc.running) {
             claudeProc.running = true
         }
-        if (root.antigravityAvailable) {
-            if (!agyProc.running) agyProc.running = true
-            if (!agyTierProc.running) agyTierProc.running = true
+        if (root.antigravityAvailable && !agyProc.running) {
+            agyProc.running = true
         }
         if (root.codexAvailable && !codexProc.running) {
             codexProc.running = true
@@ -438,7 +504,7 @@ Singleton {
     }
 
     function checkDone() {
-        if (!probeProc.running && !claudeProc.running && !agyProc.running && !agyTierProc.running && !codexProc.running) {
+        if (!probeProc.running && !claudeProc.running && !agyProc.running && !codexProc.running) {
             root.refreshing = false
             root.lastUpdated = new Date().toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
         }
@@ -447,7 +513,7 @@ Singleton {
     function refresh() {
         root.refreshing = true
         claudeConfigFileView.reload()
-        geminiAccountFileView.reload()
+        agyAuthFileView.reload()
         agyTierCacheView.reload()
         codexAuthFileView.reload()
         loadCached()
@@ -471,15 +537,30 @@ Singleton {
     }
 
     FileView {
-        id: geminiAccountFileView
-        path: FileUtils.trimFileProtocol(`${Directories.home}/.gemini/google_accounts.json`)
+        id: agyAuthFileView
+        path: FileUtils.trimFileProtocol(`${Directories.home}/.gemini/antigravity-cli/antigravity-oauth-token`)
         watchChanges: true
         onFileChanged: {
+            root._agyTokenFileMissing = false
+            root._agyAuthRejected = false
+            root._agyWatchReloadPending = true
             this.reload()
-            root.loadGeminiJson()
         }
-        onLoadedChanged: {
-            root.loadGeminiJson()
+        onLoaded: {
+            root._agyTokenFileMissing = false
+            const wasSignedIn = root.antigravitySignedIn
+            const watchReload = root._agyWatchReloadPending
+            root._agyWatchReloadPending = false
+            root.loadAgyJson()
+            if (watchReload && !wasSignedIn && root.antigravitySignedIn && root.antigravityAvailable && !root.refreshing && !agyProc.running) {
+                agyProc.running = true
+            }
+        }
+        onLoadFailed: (error) => {
+            root._agyTokenFileMissing = true
+            root._agyAuthRejected = false
+            root._agyWatchReloadPending = false
+            root.loadAgyJson()
         }
     }
 
@@ -488,11 +569,16 @@ Singleton {
         path: FileUtils.trimFileProtocol(`${Directories.home}/.cache/quickshell/antigravity_tier.json`)
         watchChanges: true
         onFileChanged: {
+            root._agyTierCacheMissing = false
             this.reload()
-            root.loadGeminiJson()
         }
-        onLoadedChanged: {
-            root.loadGeminiJson()
+        onLoaded: {
+            root._agyTierCacheMissing = false
+            root.loadAgyJson()
+        }
+        onLoadFailed: (error) => {
+            root._agyTierCacheMissing = true
+            root.loadAgyJson()
         }
     }
 
@@ -547,7 +633,7 @@ Singleton {
 
     Process {
         id: agyProc
-        command: ["agy", "-p", "/usage", "--output-format", "json"]
+        command: ["python3", Quickshell.shellPath("scripts/ai/antigravity-usage.py")]
         stdout: StdioCollector {
             id: agyCollector
             onStreamFinished: {
@@ -555,30 +641,9 @@ Singleton {
             }
         }
         onExited: (exitCode, exitStatus) => {
-            if (exitCode === 127) {
-                root.antigravityAvailable = false
+            if (exitCode !== 0) {
+                root.loadAgyJson()
             }
-            root.checkDone()
-        }
-    }
-
-    Process {
-        id: agyTierProc
-        command: ["python3", Quickshell.shellPath("scripts/ai/antigravity-tier.py")]
-        stdout: StdioCollector {
-            id: agyTierCollector
-            onStreamFinished: {
-                try {
-                    const data = JSON.parse(agyTierCollector.text)
-                    if (data.tier) root.antigravityTier = data.tier
-                    if (data.email && !root.antigravityUser) {
-                        root.antigravityUser = data.email
-                        root.antigravitySignedIn = true
-                    }
-                } catch (e) {}
-            }
-        }
-        onExited: (exitCode, exitStatus) => {
             root.checkDone()
         }
     }
