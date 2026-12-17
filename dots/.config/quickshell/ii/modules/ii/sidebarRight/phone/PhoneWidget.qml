@@ -18,9 +18,8 @@ import Quickshell.Io
 Item {
     id: root
 
-    property int subTabIndex: 0 // 0: Quick, 1: Notifs, 2: Stats, 3: Hosts
-    property string replyTargetKey: ""
-    property string replyDraft: ""
+    property int subTabIndex: 0 // 0: Quick, 1: Filters, 2: Stats, 3: Hosts
+    property string appFilterQuery: ""
     property string dialDraft: ""
     property string manualFilePath: ""
     property bool showManualFileInput: false
@@ -315,10 +314,8 @@ Item {
                 buttonIcon: "smartphone"
             }
             SecondaryTabButton {
-                buttonText: IiLinkService.unreadCount > 0
-                    ? Translation.tr("Notifs (%1)").arg(IiLinkService.unreadCount)
-                    : Translation.tr("Notifs")
-                buttonIcon: "notifications"
+                buttonText: Translation.tr("Filters")
+                buttonIcon: "filter_list"
             }
             SecondaryTabButton {
                 buttonText: Translation.tr("Stats")
@@ -629,41 +626,116 @@ Item {
                 }
             }
 
-            // ── TAB 1: Mirrored Notifications ─────────────────────────────────
+            // ── TAB 1: Notification Sync & Per-App Filters ────────────────────
             ColumnLayout {
                 spacing: 6
 
-                RowLayout {
-                    visible: IiLinkService.notifications.length > 0
+                Rectangle {
                     Layout.fillWidth: true
-                    StyledText {
-                        Layout.fillWidth: true
-                        text: Translation.tr("%1 phone notifications").arg(IiLinkService.notifications.length)
-                        font.pixelSize: Appearance.font.pixelSize.smaller
-                        color: Appearance.colors.colSubtext
-                    }
-                    DialogButton {
-                        buttonText: Translation.tr("Clear all")
-                        onClicked: IiLinkService.clearNotifications()
+                    implicitHeight: notifSettingsCol.implicitHeight + 14
+                    radius: Appearance.rounding.small
+                    color: Appearance.colors.colLayer1
+
+                    ColumnLayout {
+                        id: notifSettingsCol
+                        anchors { fill: parent; margins: 7 }
+                        spacing: 6
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            MaterialSymbol {
+                                text: "notifications_active"
+                                iconSize: 16
+                                color: Appearance.colors.colPrimary
+                            }
+                            StyledText {
+                                Layout.fillWidth: true
+                                text: IiLinkService.unreadCount > 0
+                                    ? Translation.tr("System Notifications (%1 from phone)").arg(IiLinkService.unreadCount)
+                                    : Translation.tr("Unified with System Notifications")
+                                font.pixelSize: Appearance.font.pixelSize.smaller
+                                font.weight: Font.DemiBold
+                                color: Appearance.colors.colOnSurface
+                                elide: Text.ElideRight
+                            }
+                            DialogButton {
+                                visible: IiLinkService.unreadCount > 0
+                                buttonText: Translation.tr("Clear")
+                                onClicked: IiLinkService.clearNotifications()
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            StyledText {
+                                Layout.fillWidth: true
+                                text: Translation.tr("Mirror phone notifications")
+                                font.pixelSize: Appearance.font.pixelSize.smaller
+                                color: Appearance.colors.colOnSurface
+                            }
+                            StyledSwitch {
+                                checked: Config.options?.iiTools?.notifications?.enable ?? true
+                                onClicked: {
+                                    if (Config.options?.iiTools?.notifications) {
+                                        Config.options.iiTools.notifications.enable = checked;
+                                    }
+                                }
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            StyledText {
+                                Layout.fillWidth: true
+                                text: Translation.tr("Desktop popups for phone")
+                                font.pixelSize: Appearance.font.pixelSize.smaller
+                                color: (Config.options?.iiTools?.notifications?.enable ?? true)
+                                    ? Appearance.colors.colOnSurface
+                                    : Appearance.colors.colSubtext
+                            }
+                            StyledSwitch {
+                                enabled: Config.options?.iiTools?.notifications?.enable ?? true
+                                checked: Config.options?.iiTools?.notifications?.popup ?? true
+                                onClicked: {
+                                    if (Config.options?.iiTools?.notifications) {
+                                        Config.options.iiTools.notifications.popup = checked;
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
+                MaterialTextField {
+                    visible: IiLinkService.notifApps.length > 6
+                    Layout.fillWidth: true
+                    placeholderText: Translation.tr("Filter phone apps...")
+                    text: root.appFilterQuery
+                    onTextChanged: root.appFilterQuery = text
+                }
+
                 Item {
-                    visible: IiLinkService.notifications.length === 0
+                    visible: IiLinkService.notifApps.length === 0
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     ColumnLayout {
                         anchors.centerIn: parent
+                        width: parent.width - 24
                         spacing: 6
                         MaterialSymbol {
                             Layout.alignment: Qt.AlignHCenter
-                            text: "notifications_none"
-                            iconSize: 34
+                            text: "filter_list"
+                            iconSize: 32
                             color: Appearance.colors.colSubtext
                         }
                         StyledText {
-                            Layout.alignment: Qt.AlignHCenter
-                            text: Translation.tr("No mirrored notifications")
+                            Layout.fillWidth: true
+                            horizontalAlignment: Text.AlignHCenter
+                            wrapMode: Text.WordWrap
+                            text: IiLinkService.anyConnected
+                                ? Translation.tr("Per-app filters appear once your phone syncs seen notification apps.")
+                                : Translation.tr("Connect a phone to manage per-app notification filters.")
                             font.pixelSize: Appearance.font.pixelSize.smaller
                             color: Appearance.colors.colSubtext
                         }
@@ -671,122 +743,61 @@ Item {
                 }
 
                 StyledListView {
-                    visible: IiLinkService.notifications.length > 0
+                    visible: IiLinkService.notifApps.length > 0
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    spacing: 6
-                    model: IiLinkService.notifications
+                    spacing: 4
+                    model: {
+                        const q = root.appFilterQuery.trim().toLowerCase();
+                        if (!q) return IiLinkService.notifApps;
+                        return IiLinkService.notifApps.filter(a =>
+                            String(a.name ?? "").toLowerCase().includes(q) ||
+                            String(a.pkg ?? "").toLowerCase().includes(q)
+                        );
+                    }
                     delegate: Rectangle {
-                        id: notifDelegate
+                        id: appFilterDelegate
                         required property var modelData
                         width: ListView.view.width
-                        implicitHeight: notifCol.implicitHeight + 14
+                        implicitHeight: appFilterRow.implicitHeight + 12
                         radius: Appearance.rounding.small
                         color: Appearance.colors.colLayer1
 
-                        ColumnLayout {
-                            id: notifCol
-                            anchors { fill: parent; margins: 7 }
-                            spacing: 4
+                        RowLayout {
+                            id: appFilterRow
+                            anchors { fill: parent; margins: 6 }
+                            spacing: 8
 
-                            RowLayout {
+                            ColumnLayout {
                                 Layout.fillWidth: true
-                                spacing: 6
+                                spacing: 1
                                 StyledText {
                                     Layout.fillWidth: true
-                                    text: modelData.app || modelData.pkg || "Phone"
-                                    font.pixelSize: Appearance.font.pixelSize.smallest
+                                    text: appFilterDelegate.modelData.name || appFilterDelegate.modelData.pkg
+                                    font.pixelSize: Appearance.font.pixelSize.smaller
                                     font.weight: Font.DemiBold
-                                    color: Appearance.colors.colPrimary
+                                    color: appFilterDelegate.modelData.blocked
+                                        ? Appearance.colors.colSubtext
+                                        : Appearance.colors.colOnSurface
                                     elide: Text.ElideRight
                                 }
-                                RippleButton {
-                                    implicitWidth: 22; implicitHeight: 22
-                                    buttonRadius: Appearance.rounding.full
-                                    onClicked: IiLinkService.dismissNotification(modelData.devId, modelData.key)
-                                    contentItem: MaterialSymbol {
-                                        anchors.centerIn: parent
-                                        text: "close"
-                                        iconSize: Appearance.font.pixelSize.smaller
-                                        color: Appearance.colors.colSubtext
-                                    }
-                                }
-                            }
-
-                            StyledText {
-                                visible: !!(modelData.title)
-                                Layout.fillWidth: true
-                                text: modelData.title ?? ""
-                                font.pixelSize: Appearance.font.pixelSize.smaller
-                                font.weight: Font.DemiBold
-                                color: Appearance.colors.colOnSurface
-                                elide: Text.ElideRight
-                            }
-
-                            StyledText {
-                                visible: !!(modelData.text)
-                                Layout.fillWidth: true
-                                text: modelData.text ?? ""
-                                font.pixelSize: Appearance.font.pixelSize.smaller
-                                color: Appearance.colors.colOnSurfaceVariant
-                                wrapMode: Text.WordWrap
-                                maximumLineCount: 3
-                                elide: Text.ElideRight
-                            }
-
-                            // Action / Reply buttons
-                            Flow {
-                                visible: (notifDelegate.modelData.actions?.length ?? 0) > 0
-                                Layout.fillWidth: true
-                                spacing: 4
-                                Repeater {
-                                    model: notifDelegate.modelData.actions ?? []
-                                    delegate: DialogButton {
-                                        required property var modelData
-                                        buttonText: modelData.label || (modelData.reply ? Translation.tr("Reply") : Translation.tr("Action"))
-                                        onClicked: {
-                                            const n = notifDelegate.modelData;
-                                            if (modelData.reply) {
-                                                root.replyTargetKey = (root.replyTargetKey === n.key) ? "" : n.key;
-                                                root.replyDraft = "";
-                                            } else {
-                                                IiLinkService.triggerNotificationAction(n.devId, n.key, modelData.i, null);
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            RowLayout {
-                                visible: root.replyTargetKey === modelData.key
-                                Layout.fillWidth: true
-                                spacing: 6
-                                MaterialTextField {
+                                StyledText {
+                                    visible: !!appFilterDelegate.modelData.pkg && appFilterDelegate.modelData.pkg !== appFilterDelegate.modelData.name
                                     Layout.fillWidth: true
-                                    placeholderText: Translation.tr("Type reply...")
-                                    text: root.replyDraft
-                                    onTextChanged: root.replyDraft = text
-                                    onAccepted: {
-                                        const replyAct = (modelData.actions ?? []).find(a => a.reply);
-                                        if (replyAct && root.replyDraft.trim()) {
-                                            IiLinkService.triggerNotificationAction(modelData.devId, modelData.key, replyAct.i, root.replyDraft.trim());
-                                            root.replyTargetKey = "";
-                                            root.replyDraft = "";
-                                        }
-                                    }
+                                    text: appFilterDelegate.modelData.pkg
+                                    font.pixelSize: Appearance.font.pixelSize.smallest
+                                    color: Appearance.colors.colSubtext
+                                    elide: Text.ElideRight
                                 }
-                                DialogButton {
-                                    buttonText: Translation.tr("Send")
-                                    enabled: root.replyDraft.trim().length > 0
-                                    onClicked: {
-                                        const replyAct = (modelData.actions ?? []).find(a => a.reply);
-                                        if (replyAct) {
-                                            IiLinkService.triggerNotificationAction(modelData.devId, modelData.key, replyAct.i, root.replyDraft.trim());
-                                            root.replyTargetKey = "";
-                                            root.replyDraft = "";
-                                        }
-                                    }
-                                }
+                            }
+
+                            StyledSwitch {
+                                checked: !appFilterDelegate.modelData.blocked
+                                onClicked: IiLinkService.toggleNotifAppFilter(
+                                    appFilterDelegate.modelData.devId,
+                                    appFilterDelegate.modelData.pkg,
+                                    !checked
+                                )
                             }
                         }
                     }

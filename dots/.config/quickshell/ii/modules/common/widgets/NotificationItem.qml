@@ -17,6 +17,33 @@ Item { // Notification item area
     property real fontSize: Appearance.font.pixelSize.small
     property real padding: onlyNotification ? 0 : 8
     property real summaryElideRatio: 0.85
+    property string activeReplyIdentifier: ""
+    property string activeReplyHint: ""
+    property string replyDraft: ""
+
+    onExpandedChanged: {
+        if (!expanded && activeReplyIdentifier !== "") {
+            activeReplyIdentifier = "";
+            replyDraft = "";
+            if (notificationObject) Notifications.setReplyActive(notificationObject.notificationId, false);
+        }
+    }
+
+    Component.onDestruction: {
+        if (notificationObject && Notifications.replyActiveNotificationId === notificationObject.notificationId) {
+            Notifications.setReplyActive(notificationObject.notificationId, false);
+        }
+    }
+
+    function submitReply() {
+        const txt = root.replyDraft.trim();
+        if (!txt || !root.activeReplyIdentifier || !notificationObject) return;
+        const actionId = root.activeReplyIdentifier;
+        root.activeReplyIdentifier = "";
+        root.replyDraft = "";
+        Notifications.setReplyActive(notificationObject.notificationId, false);
+        Notifications.attemptInvokeAction(notificationObject.notificationId, actionId, txt);
+    }
 
     property real dragConfirmThreshold: 70 // Drag further to discard notification
     property real dismissOvershoot: notificationIcon.implicitWidth + 20 // Account for gaps and bouncy animations
@@ -66,7 +93,7 @@ Item { // Notification item area
         id: dragManager
         anchors.fill: root
         anchors.leftMargin: root.expanded ? -notificationIcon.implicitWidth : 0
-        interactive: expanded
+        interactive: expanded && root.activeReplyIdentifier === ""
         automaticallyReset: false
         acceptedButtons: Qt.LeftButton | Qt.MiddleButton
 
@@ -278,7 +305,21 @@ Item { // Notification item area
                                     buttonText: modelData.text
                                     urgency: notificationObject.urgency
                                     onClicked: {
-                                        Notifications.attemptInvokeAction(notificationObject.notificationId, modelData.identifier);
+                                        if (modelData.reply) {
+                                            if (root.activeReplyIdentifier === modelData.identifier) {
+                                                root.activeReplyIdentifier = "";
+                                                root.replyDraft = "";
+                                                Notifications.setReplyActive(notificationObject.notificationId, false);
+                                            } else {
+                                                root.activeReplyIdentifier = modelData.identifier;
+                                                root.activeReplyHint = modelData.hint || Translation.tr("Type reply...");
+                                                root.replyDraft = "";
+                                                Notifications.setReplyActive(notificationObject.notificationId, true);
+                                                replyInput.forceActiveFocus();
+                                            }
+                                        } else {
+                                            Notifications.attemptInvokeAction(notificationObject.notificationId, modelData.identifier);
+                                        }
                                     }
                                 }
                             }
@@ -315,6 +356,34 @@ Item { // Notification item area
                             }
                             
                         }
+                    }
+                }
+
+                RowLayout {
+                    visible: root.expanded && root.activeReplyIdentifier !== ""
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    MaterialTextField {
+                        id: replyInput
+                        Layout.fillWidth: true
+                        placeholderText: root.activeReplyHint || Translation.tr("Type reply...")
+                        text: root.replyDraft
+                        onTextChanged: root.replyDraft = text
+                        onAccepted: root.submitReply()
+                        Keys.onEscapePressed: {
+                            root.activeReplyIdentifier = "";
+                            root.replyDraft = "";
+                            Notifications.setReplyActive(notificationObject.notificationId, false);
+                        }
+                    }
+
+                    NotificationActionButton {
+                        buttonText: Translation.tr("Send")
+                        urgency: notificationObject.urgency
+                        enabled: root.replyDraft.trim().length > 0
+                        implicitWidth: contentItem.implicitWidth + leftPadding + rightPadding
+                        onClicked: root.submitReply()
                     }
                 }
             }

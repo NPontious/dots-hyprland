@@ -210,8 +210,23 @@ Singleton {
     property var _wallSyncSentByDev: ({})
     readonly property string _currentWallPath: _trimFile(Config.options?.background?.wallpaperPath ?? "")
     readonly property string _observedClipboard: String(Quickshell.clipboardText ?? "")
+    readonly property bool _notifsEnabled: cfg.notifications?.enable ?? true
 
     on_CurrentWallPathChanged: _scheduleWallSync()
+    on_NotifsEnabledChanged: {
+        if (!loaded) return;
+        if (_notifsEnabled) {
+            for (let i = 0; i < connectedDevices.length; ++i) {
+                sendToPhone(connectedDevices[i].id, { t: "get", what: "notifs" });
+            }
+        } else {
+            for (let i = 0; i < connectedDevices.length; ++i) {
+                Notifications.clearExternalSource(_phoneNotifExternalSource(connectedDevices[i].id));
+            }
+            allNotifications = [];
+        }
+        _broadcastHello();
+    }
     readonly property MprisPlayer trackedPcPlayer: _activePcMediaPlayer()
 
     on_ObservedClipboardChanged: {
@@ -267,6 +282,10 @@ Singleton {
         helperReady = false;
         _pendingOps = [];
         pairingActive = false;
+        const devIds = {};
+        for (let i = 0; i < connectedDevices.length; ++i) devIds[connectedDevices[i].id] = true;
+        for (let i = 0; i < allNotifications.length; ++i) devIds[allNotifications[i].devId] = true;
+        for (const id of Object.keys(devIds)) Notifications.clearExternalSource(_phoneNotifExternalSource(id));
         connectedDevices = [];
         allNotifications = [];
         allNotifApps = [];
@@ -451,6 +470,7 @@ Singleton {
         connectedDevices = connectedDevices.filter(d => d.id !== id);
         allNotifications = allNotifications.filter(n => n.devId !== id);
         allNotifApps = allNotifApps.filter(a => a.devId !== id);
+        Notifications.clearExternalSource(_phoneNotifExternalSource(id));
     }
 
     function kickDevice(id) {
@@ -517,11 +537,68 @@ Singleton {
     }
 
     // Notifications
+    function _phoneNotifExternalSource(devId) {
+        return "iilink:" + String(devId ?? "");
+    }
+
+    function _phoneNotifExternalId(devId, key) {
+        return _phoneNotifExternalSource(devId) + ":" + String(key ?? "");
+    }
+
+    function _normalizePhoneNotifImage(raw) {
+        if (!raw) return "";
+        const s = String(raw).trim();
+        if (!s) return "";
+        if (s.startsWith("data:") || s.startsWith("file:") || s.startsWith("/")) return s;
+        return "data:image/jpeg;base64," + s;
+    }
+
+    function _escapeNotifRichText(raw) {
+        return String(raw ?? "")
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;");
+    }
+
+    function _buildSystemNotifSpec(devId, devName, n, showPopup) {
+        const key = String(n?.key ?? "");
+        const phoneLabel = devName || "Phone";
+        const appTitle = n?.app ? `${n.app} · ${phoneLabel}` : phoneLabel;
+        const actions = (n?.actions ?? []).map((act, idx) => ({
+            identifier: String(act?.i ?? idx),
+            text: String(act?.label || (act?.reply ? "Reply" : "Action")),
+            reply: !!(act?.reply),
+            hint: String(act?.hint ?? ""),
+        }));
+        return {
+            externalId: _phoneNotifExternalId(devId, key),
+            externalSource: _phoneNotifExternalSource(devId),
+            appMaterialIcon: "smartphone",
+            appIcon: "",
+            appName: appTitle,
+            summary: String(n?.title || n?.app || phoneLabel),
+            body: _escapeNotifRichText(n?.text ?? ""),
+            image: _normalizePhoneNotifImage(n?.avatar || n?.image || ""),
+            time: Number(n?.time ?? Date.now()),
+            urgency: "normal",
+            isTransient: false,
+            popup: !!(showPopup) && (cfg.notifications?.popup ?? true),
+            actions: actions,
+            onAction: (actionIdentifier, replyText) => {
+                root.triggerNotificationAction(devId, key, Number(actionIdentifier), replyText);
+            },
+            onDismiss: () => {
+                root.dismissNotification(devId, key);
+            },
+        };
+    }
+
     function dismissNotification(devId, key) {
         const target = devId || activeDevice?.id;
         if (!target || !key) return;
         sendToPhone(target, { t: "notifAct", key: key, a: "dismiss" });
         allNotifications = allNotifications.filter(n => !(n.devId === target && n.key === key));
+        Notifications.removeExternal(_phoneNotifExternalId(target, key));
     }
 
     function clearNotifications(devId) {
@@ -532,6 +609,7 @@ Singleton {
             sendToPhone(target, { t: "notifAct", key: list[i].key, a: "dismiss" });
         }
         allNotifications = allNotifications.filter(n => n.devId !== target);
+        Notifications.clearExternalSource(_phoneNotifExternalSource(target));
     }
 
     function triggerNotificationAction(devId, key, actionIdx, replyText) {
@@ -546,12 +624,18 @@ Singleton {
         };
         if (hasReply) payload.text = String(replyText).trim();
         sendToPhone(target, payload);
+        allNotifications = allNotifications.filter(n => !(n.devId === target && n.key === key));
+        Notifications.removeExternal(_phoneNotifExternalId(target, key));
     }
 
     function toggleNotifAppFilter(devId, pkg, blocked) {
         const target = devId || activeDevice?.id;
         if (!target || !pkg) return;
-        sendToPhone(target, { t: "notifFilter", pkg: pkg, blocked: !!blocked });
+        const nextBlocked = !!blocked;
+        allNotifApps = allNotifApps.map(a =>
+            (a.devId === target && a.pkg === pkg) ? Object.assign({}, a, { blocked: nextBlocked }) : a
+        );
+        sendToPhone(target, { t: "notifFilter", pkg: pkg, blocked: nextBlocked });
     }
 
     // Calls
@@ -1274,6 +1358,7 @@ Singleton {
         connectedDevices = connectedDevices.filter(d => d.id !== devId);
         allNotifications = allNotifications.filter(n => n.devId !== devId);
         allNotifApps = allNotifApps.filter(a => a.devId !== devId);
+        Notifications.clearExternalSource(_phoneNotifExternalSource(devId));
         const nextSubs = Object.assign({}, _perfSubscribers);
         delete nextSubs[devId];
         _perfSubscribers = nextSubs;
@@ -1333,22 +1418,30 @@ Singleton {
             if (m.ringing !== undefined) _updateDevice(devId, { ringing: !!m.ringing });
         } else if (t === "notifs") {
             const others = allNotifications.filter(n => n.devId !== devId);
-            const incoming = (m.list ?? []).map(n => Object.assign({ devId: devId, devName: dev?.name ?? "Phone" }, n));
+            const devName = dev?.name ?? "Phone";
+            const incoming = (m.list ?? []).map(n => Object.assign({ devId: devId, devName: devName }, n));
             allNotifications = [...incoming, ...others];
+            if (cfg.notifications?.enable ?? true) {
+                const specs = incoming.map(n => _buildSystemNotifSpec(devId, devName, n, false));
+                Notifications.syncExternalSource(_phoneNotifExternalSource(devId), specs);
+            } else {
+                Notifications.clearExternalSource(_phoneNotifExternalSource(devId));
+            }
         } else if (t === "notif") {
             const n = m.n;
             if (!n) return;
-            const entry = Object.assign({ devId: devId, devName: dev?.name ?? "Phone" }, n);
-            const existed = allNotifications.some(x => x.devId === devId && x.key === n.key);
+            const devName = dev?.name ?? "Phone";
+            const entry = Object.assign({ devId: devId, devName: devName }, n);
+            const prev = allNotifications.find(x => x.devId === devId && x.key === n.key) ?? null;
+            const existed = !!prev;
+            const contentChanged = !prev || prev.title !== n.title || prev.text !== n.text;
             allNotifications = [entry, ...allNotifications.filter(x => !(x.devId === devId && x.key === n.key))];
-            if (!existed && (cfg.notifications?.enable ?? true) && capsProbe.notifySend && n.title) {
-                Quickshell.execDetached([
-                    "notify-send", "-a", n.app || dev?.name || "Phone",
-                    String(n.title), String(n.text ?? "")
-                ]);
+            if ((cfg.notifications?.enable ?? true) && (n.title || n.text)) {
+                Notifications.upsertExternal(_buildSystemNotifSpec(devId, devName, n, !existed && contentChanged));
             }
         } else if (t === "notifGone") {
             allNotifications = allNotifications.filter(n => !(n.devId === devId && n.key === m.key));
+            Notifications.removeExternal(_phoneNotifExternalId(devId, m.key));
         } else if (t === "notifApps") {
             const others = allNotifApps.filter(a => a.devId !== devId);
             const apps = (m.list ?? []).map(a => Object.assign({ devId: devId }, a));

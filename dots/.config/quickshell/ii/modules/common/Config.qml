@@ -660,6 +660,7 @@ Singleton {
                     }
                     property JsonObject notifications: JsonObject {
                         property bool enable: true
+                        property bool popup: true
                     }
                     property JsonObject calls: JsonObject {
                         property bool enable: true

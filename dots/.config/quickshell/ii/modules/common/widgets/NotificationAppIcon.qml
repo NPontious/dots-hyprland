@@ -13,6 +13,7 @@ MaterialShape { // App icon
     property var urgency: NotificationUrgency.Normal
     property bool isUrgent: urgency === NotificationUrgency.Critical
     property var image: ""
+    property string materialIcon: ""
     property real materialIconScale: 0.57
     property real appIconScale: 0.8
     property real smallAppIconScale: 0.49
@@ -34,6 +35,7 @@ MaterialShape { // App icon
         anchors.fill: parent
         sourceComponent: MaterialSymbol {
             text: {
+                if (root.materialIcon !== "") return root.materialIcon;
                 const defaultIcon = NotificationUtils.findSuitableMaterialSymbol("")
                 const guessedIcon = NotificationUtils.findSuitableMaterialSymbol(root.summary)
                 return (root.urgency == NotificationUrgency.Critical && guessedIcon === defaultIcon) ?
@@ -92,6 +94,24 @@ MaterialShape { // App icon
                     implicitSize: root.smallAppIconSize
                     asynchronous: true
                     source: Quickshell.iconPath(root.appIcon, "image-missing")
+                }
+            }
+            Loader {
+                id: notifImageMaterialIconLoader
+                active: root.appIcon == "" && root.materialIcon != ""
+                anchors.bottom: parent.bottom
+                anchors.right: parent.right
+                sourceComponent: Rectangle {
+                    implicitWidth: root.smallAppIconSize
+                    implicitHeight: root.smallAppIconSize
+                    radius: Appearance.rounding.full
+                    color: root.isUrgent ? Appearance.colors.colPrimaryContainer : Appearance.colors.colSecondaryContainer
+                    MaterialSymbol {
+                        anchors.centerIn: parent
+                        text: root.materialIcon
+                        iconSize: Math.round(root.smallAppIconSize * 0.72)
+                        color: root.isUrgent ? Appearance.colors.colOnPrimaryContainer : Appearance.colors.colOnSecondaryContainer
+                    }
                 }
             }
         }
