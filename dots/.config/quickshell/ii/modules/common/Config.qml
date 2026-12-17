@@ -684,6 +684,12 @@ Singleton {
                     property JsonObject perf: JsonObject {
                         property bool enable: true
                     }
+                    property JsonObject wallpaper: JsonObject {
+                        property bool enable: true
+                    }
+                    property JsonObject wallSync: JsonObject {
+                        property bool enable: true
+                    }
                 }
             }
         }

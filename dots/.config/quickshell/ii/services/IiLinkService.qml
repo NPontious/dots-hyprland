@@ -206,7 +206,12 @@ Singleton {
     property double _prevCpuTotal: 0
     property double _prevCpuIdle: 0
     property bool _hasHyprLua: true
+    property var _pendingWallpaper: null
+    property var _wallSyncSentByDev: ({})
+    readonly property string _currentWallPath: _trimFile(Config.options?.background?.wallpaperPath ?? "")
     readonly property string _observedClipboard: String(Quickshell.clipboardText ?? "")
+
+    on_CurrentWallPathChanged: _scheduleWallSync()
     readonly property MprisPlayer trackedPcPlayer: _activePcMediaPlayer()
 
     on_ObservedClipboardChanged: {
@@ -340,6 +345,8 @@ Singleton {
             }
         }
         if (cfg.perf?.enable ?? true) caps.push("perf", "phonePerf");
+        if (cfg.wallpaper?.enable ?? true) caps.push("wallpaper");
+        if (cfg.wallSync?.enable ?? true) caps.push("wallSave");
         if (cfg.wakeOnLan ?? true) caps.push("wakeRelay");
         return caps;
     }
@@ -1284,6 +1291,9 @@ Singleton {
             delete nextM[devId];
             mountedFiles = nextM;
         }
+        const nextW = Object.assign({}, _wallSyncSentByDev);
+        delete nextW[devId];
+        _wallSyncSentByDev = nextW;
         if (activeDeviceId === devId) activeDeviceId = connectedDevices[0]?.id ?? "";
     }
 
@@ -1296,12 +1306,19 @@ Singleton {
         const dev = connectedDevices.find(d => d.id === devId);
         if (t === "caps") {
             const caps = m.caps ?? [];
-            _updateDevice(devId, { caps: caps });
+            _updateDevice(devId, { caps: caps, have: m.have ?? {} });
             if (caps.includes("notifs") && (cfg.notifications?.enable ?? true)) {
                 sendToPhone(devId, { t: "get", what: "notifs" });
             }
             if (caps.includes("phonePerf") && phonePerfSubscribed && devId === activeDevice?.id) {
                 sendToPhone(devId, { t: "sub", what: "phonePerf", on: true });
+            }
+            if (caps.includes("wallSync") && (cfg.wallSync?.enable ?? true)) {
+                _scheduleWallSync();
+            }
+        } else if (t === "get") {
+            if (m.what === "wallpaper") {
+                _sendWallSave(devId);
             }
         } else if (t === "quiet") {
             _updateDevice(devId, { quiet: !!m.on });
@@ -1711,10 +1728,100 @@ Singleton {
             ].join("\n");
             Quickshell.execDetached(["bash", "-c", script, "ii-clip", ev.path]);
             sendToPhone(ev.dev, { t: "ok", id: ev.id });
+        } else if (purpose === "wallpaper") {
+            const refuseWall = code => {
+                Quickshell.execDetached(["rm", "-f", "--", ev.path]);
+                sendToPhone(ev.dev, { t: "err", id: ev.id, code: code });
+            };
+            if (!(cfg.wallpaper?.enable ?? true)) { refuseWall("disabled"); return; }
+            const cleanName = String(ev.name ?? "").replace(/.*[/\\]/, "");
+            if (!/\.(jpg|jpeg|png|webp|avif|bmp|heic|heif|gif)$/i.test(cleanName)) {
+                refuseWall("bad_arg");
+                return;
+            }
+            if (wallpaperMoveProc.running) { refuseWall("busy"); return; }
+            const wallDir = _trimFile(Wallpapers.defaultFolder.toString());
+            const stamp = Qt.formatDateTime(new Date(), "yyyyMMdd-HHmmss");
+            const dest = `${wallDir}/phone-${stamp}-${cleanName}`;
+            _pendingWallpaper = { dev: ev.dev, id: ev.id, dest: dest, target: String(ev.target ?? "desktop") };
+            wallpaperMoveProc.command = [
+                "bash", "-c",
+                'mkdir -p -- "$1" && mv -f -- "$2" "$3" && chmod 0644 -- "$3"',
+                "ii-wall", wallDir, ev.path, dest
+            ];
+            wallpaperMoveProc.running = true;
         } else {
             Quickshell.execDetached(["rm", "-f", ev.path]);
             sendToPhone(ev.dev, { t: "ok", id: ev.id });
         }
+    }
+
+    function _wallHash(wallPath) {
+        return wallPath ? Qt.md5(wallPath) : "";
+    }
+
+    function _wallJpegCmd(srcPath, outPath, hashName) {
+        const wallSyncDir = `${stateDir}/wallsync`;
+        const isVideo = /\.(mp4|mkv|webm|mov|avi|gif)$/i.test(srcPath);
+        const script = [
+            'set -e',
+            'dir="$1"; src="$2"; out="$3"; hash="$4"; is_vid="$5"',
+            '[[ -r "$src" ]] || exit 1',
+            'mkdir -p -m 700 -- "$dir"',
+            'find "$dir" -maxdepth 1 -type f ! -name "${hash}.jpg" -delete 2>/dev/null || true',
+            'if [[ ! -s "$out" ]]; then',
+            '  if [[ "$is_vid" == "1" ]] && command -v ffmpeg >/dev/null 2>&1; then',
+            '    ffmpeg -y -loglevel error -i "$src" -frames:v 1 -vf "scale=\'min(3840,iw)\':-2" -q:v 3 "$out"',
+            '  elif command -v magick >/dev/null 2>&1; then',
+            '    magick "$src[0]" -resize "3840x3840>" -quality 88 "$out"',
+            '  elif [[ "$src" =~ \\.(jpe?g)$ ]]; then',
+            '    cp -f -- "$src" "$out"',
+            '  else',
+            '    exit 1',
+            '  fi',
+            'fi'
+        ].join("\n");
+        return ["bash", "-c", script, "ii-wallsync", wallSyncDir, srcPath, outPath, hashName, isVideo ? "1" : "0"];
+    }
+
+    function _scheduleWallSync() {
+        if (!(cfg.wallSync?.enable ?? true) || !_currentWallPath || !anyConnected) return;
+        const hash = _wallHash(_currentWallPath);
+        if (!hash) return;
+        for (let i = 0; i < connectedDevices.length; ++i) {
+            const dev = connectedDevices[i];
+            if (!(dev.caps ?? []).includes("wallSync")) continue;
+            const phoneHas = (dev.have?.wallSync ?? []).includes(hash);
+            if (phoneHas) {
+                const next = Object.assign({}, _wallSyncSentByDev);
+                next[dev.id] = hash;
+                _wallSyncSentByDev = next;
+                continue;
+            }
+            if (_wallSyncSentByDev[dev.id] === hash) continue;
+            if (wallSyncProc.running) return;
+            const outPath = `${stateDir}/wallsync/${hash}.jpg`;
+            wallSyncProc.targetDev = dev.id;
+            wallSyncProc.wallHash = hash;
+            wallSyncProc.outPath = outPath;
+            wallSyncProc.command = _wallJpegCmd(_currentWallPath, outPath, hash);
+            wallSyncProc.running = true;
+            return;
+        }
+    }
+
+    function _sendWallSave(devId) {
+        if (!(cfg.wallSync?.enable ?? true) || !_currentWallPath || wallSaveProc.running) {
+            sendToPhone(devId, { t: "err", id: 0, code: "unavailable" });
+            return;
+        }
+        const hash = _wallHash(_currentWallPath);
+        const outPath = `${stateDir}/wallsync/${hash}.jpg`;
+        wallSaveProc.targetDev = devId;
+        wallSaveProc.wallHash = hash;
+        wallSaveProc.outPath = outPath;
+        wallSaveProc.command = _wallJpegCmd(_currentWallPath, outPath, hash);
+        wallSaveProc.running = true;
     }
 
     function _handlePcMessage(pcFp, m) {
@@ -2223,6 +2330,71 @@ Singleton {
                 root.helperBinPath = foundBin;
                 root._syncDaemon();
                 if (root.anyConnected) root._broadcastHello();
+            }
+        }
+    }
+
+    Process {
+        id: wallpaperMoveProc
+        onExited: (exitCode, _) => {
+            const p = root._pendingWallpaper;
+            root._pendingWallpaper = null;
+            if (!p) return;
+            if (exitCode !== 0) {
+                root.sendToPhone(p.dev, { t: "err", id: p.id, code: "write" });
+                return;
+            }
+            Wallpapers.select(p.dest);
+            if (root.capsProbe.notifySend) {
+                Quickshell.execDetached(["notify-send", "Wallpaper updated from phone", p.dest.split("/").pop()]);
+            }
+            root.sendToPhone(p.dev, { t: "ok", id: p.id });
+        }
+    }
+
+    Process {
+        id: wallSyncProc
+        property string targetDev: ""
+        property string wallHash: ""
+        property string outPath: ""
+        onExited: (exitCode, _) => {
+            if (exitCode === 0 && wallSyncProc.targetDev) {
+                const stillOnline = root.connectedDevices.some(d => d.id === wallSyncProc.targetDev);
+                if (stillOnline) {
+                    const next = Object.assign({}, root._wallSyncSentByDev);
+                    next[wallSyncProc.targetDev] = wallSyncProc.wallHash;
+                    root._wallSyncSentByDev = next;
+                    root._sendOp({
+                        op: "sendFile",
+                        dev: wallSyncProc.targetDev,
+                        id: root._nextFileId++,
+                        path: wallSyncProc.outPath,
+                        name: wallSyncProc.wallHash,
+                        purpose: "wallSync"
+                    });
+                }
+            }
+            root._scheduleWallSync();
+        }
+    }
+
+    Process {
+        id: wallSaveProc
+        property string targetDev: ""
+        property string wallHash: ""
+        property string outPath: ""
+        onExited: (exitCode, _) => {
+            if (exitCode === 0 && wallSaveProc.targetDev) {
+                root._sendOp({
+                    op: "sendFile",
+                    dev: wallSaveProc.targetDev,
+                    id: root._nextFileId++,
+                    path: wallSaveProc.outPath,
+                    name: wallSaveProc.wallHash,
+                    purpose: "wallSave"
+                });
+            } else if (wallSaveProc.targetDev) {
+                root.sendToPhone(wallSaveProc.targetDev, { t: "err", id: 0, code: "unavailable" });
             }
         }
     }
