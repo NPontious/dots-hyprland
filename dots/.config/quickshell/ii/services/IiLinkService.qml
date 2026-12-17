@@ -165,6 +165,9 @@ Singleton {
     property string screenError: ""
     property string _screenToken: ""
     property var _screenParams: null
+    property var _phoneDisplayByDev: ({})
+    property int _screenCaptureRate: 0
+    property int _screenMonitorCount: 1
     property int _screenUsbPort: 0
     property string _screenAdbSerial: ""
     property bool screenAudioOn: false
@@ -193,6 +196,15 @@ Singleton {
     property string _lastRemoteClipText: ""
     property double _lastRemoteClipMs: 0
     property var _lastSentMediaSignature: ""
+    property string _cpuModelName: ""
+    property string _cpuTempPath: ""
+    property string _gpuKind: ""
+    property string _gpuCardPath: ""
+    property string _gpuName: ""
+    property double _prevGpuSampleMs: 0
+    property double _prevGpuRc6Ms: -1
+    property double _prevCpuTotal: 0
+    property double _prevCpuIdle: 0
     readonly property string _observedClipboard: String(Quickshell.clipboardText ?? "")
     readonly property MprisPlayer trackedPcPlayer: _activePcMediaPlayer()
 
@@ -674,6 +686,43 @@ Singleton {
         _cleanupScreenSession();
     }
 
+    function _hyprRuleCmd(outputName, w, h, fps, posStr, scale, includeMonitor) {
+        const devLua = `hl.device({ name = 'ii-tools-screen', output = '${outputName}' })`;
+        if (!includeMonitor) {
+            return `hyprctl eval "${devLua}" >/dev/null 2>&1 || hyprctl keyword "device[ii-tools-screen]:output" "${outputName}" >/dev/null 2>&1 || true`;
+        }
+        const monLua = `hl.monitor({ output = '${outputName}', mode = '${w}x${h}@${fps}', position = '${posStr}', scale = ${scale} })`;
+        return `(hyprctl eval "${monLua}; ${devLua}" >/dev/null 2>&1) || (hyprctl keyword monitor "${outputName},${w}x${h}@${fps},${posStr},${scale}" >/dev/null 2>&1 && hyprctl keyword "device[ii-tools-screen]:output" "${outputName}" >/dev/null 2>&1)`;
+    }
+
+    function _computeHeadlessPlacement(mons, anchorName, w, h, scale, side) {
+        const logical = mon => {
+            const turned = Number(mon.transform ?? 0) % 2 === 1;
+            const s = Number(mon.scale ?? 1) > 0 ? Number(mon.scale) : 1;
+            return {
+                name: String(mon.name ?? ""),
+                x: Number(mon.x ?? 0),
+                y: Number(mon.y ?? 0),
+                w: Math.round(Number(turned ? mon.height : mon.width) / s),
+                h: Math.round(Number(turned ? mon.width : mon.height) / s)
+            };
+        };
+        const others = (mons ?? []).filter(m => m && !m.disabled && m.name !== "II-PHONE").map(logical);
+        const anchor = others.find(o => o.name === anchorName) ?? others[0];
+        if (!anchor) return "auto-right";
+        const me = { w: Math.max(1, Math.round(w / scale)), h: Math.max(1, Math.round(h / scale)) };
+        const at = s => {
+            if (s === "left") return { x: anchor.x - me.w, y: anchor.y + Math.round((anchor.h - me.h) / 2) };
+            if (s === "above") return { x: anchor.x + Math.round((anchor.w - me.w) / 2), y: anchor.y - me.h };
+            if (s === "below") return { x: anchor.x + Math.round((anchor.w - me.w) / 2), y: anchor.y + anchor.h };
+            return { x: anchor.x + anchor.w, y: anchor.y + Math.round((anchor.h - me.h) / 2) };
+        };
+        const overlaps = p => others.some(o => p.x < o.x + o.w && p.x + me.w > o.x && p.y < o.y + o.h && p.y + me.h > o.y);
+        const order = [side].concat(["right", "left", "above", "below"].filter(s => s !== side));
+        const picked = order.map(at).find(q => !overlaps(q)) ?? at(side);
+        return `${picked.x}x${picked.y}`;
+    }
+
     function startPhoneScreen(devId, opts) {
         const target = devId || activeDevice?.id;
         if (!target) return;
@@ -685,10 +734,10 @@ Singleton {
         }
         const options = opts ?? {};
         const mode = options.mode === "mirror" ? "mirror" : "extend";
-        const orient = options.orient === "portrait" ? "portrait" : "landscape";
-        const res = Number(options.res ?? 1) || 1;
+        const orient = mode === "extend" && options.orient === "portrait" ? "portrait" : "landscape";
+        const res = [0.5, 0.75, 1].includes(Number(options.res)) ? Number(options.res) : 1;
         const fps = Number(options.fps ?? 60) || 60;
-        const scale = Number(options.scale ?? 1) || 1;
+        const scale = Number(options.scale ?? 1.5) || 1.5;
         const side = options.side ?? "right";
         const bitrateMbps = Math.max(1, Math.min(80, Number(options.bitrate ?? 16) || 16));
         const adaptive = options.adaptive !== undefined ? !!options.adaptive : true;
@@ -737,37 +786,24 @@ Singleton {
             }
         }
 
-        // Clean any prior screen session
-        if (screenState !== "idle") _cleanupScreenSession();
-
-        const rawW = Number(options.w ?? 2400) || 2400;
-        const rawH = Number(options.h ?? 1080) || 1080;
-        let targetW = rawW;
-        let targetH = rawH;
-        let targetOutput = options.output || "";
-
-        if (mode === "extend") {
-            const longSide = Math.max(rawW, rawH);
-            const shortSide = Math.min(rawW, rawH);
-            const baseW = orient === "portrait" ? shortSide : longSide;
-            const baseH = orient === "portrait" ? longSide : shortSide;
-            targetW = Math.max(640, Math.round((baseW * res) / 2) * 2);
-            targetH = Math.max(480, Math.round((baseH * res) / 2) * 2);
-            targetOutput = "II-PHONE";
-        } else {
-            const mon = HyprlandData.monitors.find(m => m.name === targetOutput)
-                ?? HyprlandData.monitors.find(m => m.focused)
-                ?? HyprlandData.monitors[0];
-            if (!mon) {
-                screenError = "No active display output found";
-                screenState = "error";
-                if (opts?.fromPhone) sendToPhone(target, { t: "screen", err: "output" });
-                return;
+        // Reset previous state cleanly; II-PHONE removal is synchronized in screenPrepProc below.
+        if (screenState !== "idle") {
+            _sendOp({ op: "screen", a: "stop" });
+            if (_screenAdbSerial && _screenUsbPort > 0) {
+                IiLinkUsbService.removeReverse(_screenAdbSerial, _screenUsbPort);
             }
-            targetOutput = mon.name;
-            targetW = Math.round(mon.width / 2) * 2;
-            targetH = Math.round(mon.height / 2) * 2;
+            screenCreatedHeadless = false;
+            _screenUsbPort = 0;
         }
+
+        if (Number(options.w ?? 0) > 0 && Number(options.h ?? 0) > 0) {
+            const nextDims = Object.assign({}, _phoneDisplayByDev);
+            nextDims[target] = { w: Number(options.w), h: Number(options.h) };
+            _phoneDisplayByDev = nextDims;
+        }
+        const remembered = _phoneDisplayByDev[target];
+        const rawW = Number(options.w ?? remembered?.w ?? 2400) || 2400;
+        const rawH = Number(options.h ?? remembered?.h ?? 1080) || 1080;
 
         const sid = _nextSid++;
         const token = _randomToken(32);
@@ -777,46 +813,98 @@ Singleton {
         screenMode = mode;
         screenOrient = orient;
         screenTransport = useTransport;
-        screenOutput = targetOutput;
-        screenWidth = targetW;
-        screenHeight = targetH;
+        screenOutput = "";
+        screenWidth = 0;
+        screenHeight = 0;
         screenBitrateBps = bitrateMbps * 1000000;
         screenFps = fps;
         screenError = "";
         screenState = "starting";
         _screenToken = token;
         _screenAdbSerial = useTransport === "usb" && usb ? usb.serial : "";
-        _screenParams = { mode, orient, scale, side, adaptive };
+        _screenCaptureRate = 0;
+        _screenParams = {
+            mode,
+            orient,
+            rawW,
+            rawH,
+            res,
+            scale,
+            side,
+            adaptive,
+            wantOutput: String(options.output ?? ""),
+            anchorName: String(Hyprland.focusedMonitor?.name ?? ""),
+            fromPhone: !!opts?.fromPhone,
+            posStr: "auto-right"
+        };
 
         sendToPhone(target, { t: "screen", state: "starting" });
 
-        if (mode === "extend") {
-            _createHeadlessOutputAndStart(targetOutput, targetW, targetH, fps, scale, side);
-        } else {
-            _armHelperScreenSession();
-        }
+        screenPrepProc.command = ["bash", "-c", "hyprctl output remove II-PHONE >/dev/null 2>&1 || true; hyprctl monitors -j"];
+        screenPrepProc.running = true;
     }
 
-    function _createHeadlessOutputAndStart(outputName, w, h, fps, scale, side) {
-        const anchor = HyprlandData.monitors.find(m => m.focused) ?? HyprlandData.monitors[0];
-        let posX = 1920;
-        let posY = 0;
-        if (anchor) {
-            const aw = Math.round((anchor.width || 1920) / (anchor.scale || 1));
-            const ah = Math.round((anchor.height || 1080) / (anchor.scale || 1));
-            const ax = anchor.x ?? 0;
-            const ay = anchor.y ?? 0;
-            const lw = Math.round(w / scale);
-            const lh = Math.round(h / scale);
-            if (side === "left") { posX = ax - lw; posY = ay + Math.round((ah - lh) / 2); }
-            else if (side === "above") { posX = ax + Math.round((aw - lw) / 2); posY = ay - lh; }
-            else if (side === "below") { posX = ax + Math.round((aw - lw) / 2); posY = ay + ah; }
-            else { posX = ax + aw; posY = ay + Math.round((ah - lh) / 2); }
+    function _onMonitorsProbedForScreen(monitorsText) {
+        if (screenState !== "starting") return;
+        let mons = [];
+        try {
+            mons = JSON.parse(monitorsText);
+        } catch (e) {
+            screenError = "Failed reading Hyprland monitors";
+            screenState = "error";
+            if (_screenParams?.fromPhone) sendToPhone(screenDevId, { t: "screen", err: "output" });
+            _cleanupScreenSession();
+            return;
         }
-        screenCreatedHeadless = true;
-        const cmd = `hyprctl output create headless "${outputName}"; sleep 0.15; hyprctl keyword monitor "${outputName},${w}x${h}@${fps},${posX}x${posY},${scale}"`;
-        screenSetupProc.command = ["bash", "-c", cmd];
-        screenSetupProc.running = true;
+        const validMons = mons.filter(m => m && m.name !== "II-PHONE" && !m.disabled);
+        _screenMonitorCount = Math.max(1, validMons.length);
+        const even = v => Math.max(2, Math.round(Number(v) / 2) * 2);
+
+        if (screenMode === "extend") {
+            const longSide = Math.max(_screenParams.rawW, _screenParams.rawH);
+            const shortSide = Math.min(_screenParams.rawW, _screenParams.rawH);
+            const baseW = screenOrient === "portrait" ? shortSide : longSide;
+            const baseH = screenOrient === "portrait" ? longSide : shortSide;
+            screenWidth = even(baseW * _screenParams.res);
+            screenHeight = even(baseH * _screenParams.res);
+            screenOutput = "II-PHONE";
+            _screenCaptureRate = 0;
+            const posStr = _computeHeadlessPlacement(
+                validMons,
+                _screenParams.anchorName,
+                screenWidth,
+                screenHeight,
+                _screenParams.scale,
+                _screenParams.side
+            );
+            _screenParams = Object.assign({}, _screenParams, { posStr: posStr });
+            screenCreatedHeadless = true;
+            const ruleCmd = _hyprRuleCmd("II-PHONE", screenWidth, screenHeight, screenFps, posStr, _screenParams.scale, true);
+            screenSetupProc.command = [
+                "bash", "-c",
+                `hyprctl output create headless II-PHONE >/dev/null && sleep 0.12 && ${ruleCmd} && sleep 0.08 && hyprctl monitors -j`
+            ];
+            screenSetupProc.running = true;
+        } else {
+            const mon = validMons.find(m => m.name === _screenParams.wantOutput)
+                ?? validMons.find(m => m.focused)
+                ?? validMons[0];
+            if (!mon) {
+                screenError = "No active display output found";
+                screenState = "error";
+                if (_screenParams?.fromPhone) sendToPhone(screenDevId, { t: "screen", err: "output" });
+                _cleanupScreenSession();
+                return;
+            }
+            const turned = Number(mon.transform ?? 0) % 2 === 1;
+            screenOutput = String(mon.name);
+            screenWidth = even(turned ? mon.height : mon.width);
+            screenHeight = even(turned ? mon.width : mon.height);
+            _screenCaptureRate = Number(mon.refreshRate ?? 0) > screenFps + 1 ? screenFps : 0;
+            const devCmd = _hyprRuleCmd(screenOutput, 0, 0, 0, "", 1, false);
+            screenSetupProc.command = ["bash", "-c", `${devCmd}; echo "READY"`];
+            screenSetupProc.running = true;
+        }
     }
 
     function _armHelperScreenSession() {
@@ -832,7 +920,7 @@ Singleton {
             h: screenHeight,
             bitrate: screenBitrateBps,
             fps: screenFps,
-            rate: screenFps,
+            rate: _screenCaptureRate,
             adaptive: _screenParams?.adaptive ?? true,
             codec: cfg.screen?.hevc ? "hevc" : "h264"
         });
@@ -1043,8 +1131,9 @@ Singleton {
             if (ev.sid === screenSid) {
                 screenState = "live";
                 screenEncoder = ev.encoder ?? "";
-                if (screenMode === "extend" && screenOutput) {
-                    Quickshell.execDetached(["bash", "-c", `sleep 0.25 && hyprctl keyword device[ii-tools-screen]:output "${screenOutput}" >/dev/null 2>&1 || true`]);
+                if (screenOutput) {
+                    const devRule = _hyprRuleCmd(screenOutput, 0, 0, 0, "", 1, false);
+                    Quickshell.execDetached(["bash", "-c", `sleep 0.25 && ${devRule}`]);
                 }
                 sendToPhone(ev.dev, { t: "screen", state: "live", encoder: screenEncoder, mode: screenMode, output: screenOutput, orient: screenOrient });
                 _pushScreenToolsState();
@@ -1114,7 +1203,7 @@ Singleton {
 
     function _handleScreenArmed(ev) {
         if (ev.sid !== screenSid) return;
-        const monitorsList = HyprlandData.monitors.map(m => ({ name: m.name, label: m.name, w: m.width, h: m.height, focused: !!m.focused }));
+        const nScreens = Math.max(1, _screenMonitorCount);
         if (screenTransport === "usb" && ev.port > 0) {
             _screenUsbPort = ev.port;
             IiLinkUsbService.forwardReverse(_screenAdbSerial, ev.port, ev.port, (ok, code) => {
@@ -1127,7 +1216,7 @@ Singleton {
                 sendToPhone(screenDevId, {
                     t: "screen", state: "ready", transport: "usb", port: ev.port,
                     token: _screenToken, w: screenWidth, h: screenHeight,
-                    mode: screenMode, output: screenOutput, orient: screenOrient, screens: monitorsList
+                    mode: screenMode, output: screenOutput, orient: screenOrient, screens: nScreens
                 });
             });
         } else {
@@ -1135,7 +1224,7 @@ Singleton {
             sendToPhone(screenDevId, {
                 t: "screen", state: "ready", transport: "wifi",
                 token: _screenToken, w: screenWidth, h: screenHeight,
-                mode: screenMode, output: screenOutput, orient: screenOrient, screens: monitorsList
+                mode: screenMode, output: screenOutput, orient: screenOrient, screens: nScreens
             });
             sendToPhone(screenDevId, { t: "mirror", on: true });
         }
@@ -1265,10 +1354,19 @@ Singleton {
             _handlePhoneCmd(devId, m);
         } else if (t === "sub") {
             if (m.what === "perf") {
+                const hadSubs = Object.keys(_perfSubscribers).length > 0;
                 const next = Object.assign({}, _perfSubscribers);
                 if (m.on) next[devId] = true; else delete next[devId];
                 _perfSubscribers = next;
-                if (m.on) _pushPerf();
+                if (m.on) {
+                    if (!hadSubs) {
+                        _prevGpuSampleMs = 0;
+                        _prevGpuRc6Ms = -1;
+                        _prevCpuTotal = 0;
+                        _prevCpuIdle = 0;
+                    }
+                    _sampleAndPushPerf();
+                }
             }
         } else if (t === "unsub") {
             if (m.what === "perf") {
@@ -1483,10 +1581,21 @@ Singleton {
         } else if (a === "stop") {
             stopPhoneScreen();
         } else if (a === "monitors") {
-            const list = HyprlandData.monitors.map(mon => ({ name: mon.name, label: mon.name, w: mon.width, h: mon.height, focused: !!mon.focused }));
+            const list = HyprlandData.monitors
+                .filter(mon => mon && mon.name !== "II-PHONE" && !mon.disabled)
+                .map(mon => {
+                    const turned = Number(mon.transform ?? 0) % 2 === 1;
+                    return {
+                        name: mon.name,
+                        label: String(mon.model || mon.description || mon.name).trim(),
+                        w: Math.round((turned ? mon.height : mon.width) / 2) * 2,
+                        h: Math.round((turned ? mon.width : mon.height) / 2) * 2,
+                        focused: !!mon.focused
+                    };
+                });
             sendToPhone(devId, { t: "screen", monitors: list });
         } else if (a === "switch" && screenState !== "idle") {
-            const mons = HyprlandData.monitors;
+            const mons = HyprlandData.monitors.filter(mon => mon && mon.name !== "II-PHONE" && !mon.disabled);
             let nextOut = m.output;
             if (nextOut === "next" && mons.length > 0) {
                 const idx = mons.findIndex(mon => mon.name === screenOutput);
@@ -1494,28 +1603,41 @@ Singleton {
             }
             const mon = mons.find(mon => mon.name === nextOut);
             if (mon) {
+                const turned = Number(mon.transform ?? 0) % 2 === 1;
                 screenOutput = mon.name;
-                screenWidth = Math.round(mon.width / 2) * 2;
-                screenHeight = Math.round(mon.height / 2) * 2;
+                screenWidth = Math.max(2, Math.round((turned ? mon.height : mon.width) / 2) * 2);
+                screenHeight = Math.max(2, Math.round((turned ? mon.width : mon.height) / 2) * 2);
+                Quickshell.execDetached(["bash", "-c", _hyprRuleCmd(mon.name, 0, 0, 0, "", 1, false)]);
                 _sendOp({ op: "screen", a: "output", output: mon.name });
                 sendToPhone(devId, { t: "screen", state: "size", w: screenWidth, h: screenHeight, output: mon.name, orient: screenOrient });
                 _pushScreenToolsState();
             }
         } else if (a === "orient" && screenMode === "extend" && screenState !== "idle") {
             const toPortrait = m.to === "portrait";
-            const newW = screenHeight;
-            const newH = screenWidth;
+            const longSide = Math.max(screenWidth, screenHeight);
+            const shortSide = Math.min(screenWidth, screenHeight);
+            const newW = toPortrait ? shortSide : longSide;
+            const newH = toPortrait ? longSide : shortSide;
             screenOrient = toPortrait ? "portrait" : "landscape";
             screenWidth = newW;
             screenHeight = newH;
-            Quickshell.execDetached(["hyprctl", "keyword", "monitor", `${screenOutput},${newW}x${newH}@${screenFps},auto,${_screenParams?.scale ?? 1}`]);
+            const sc = _screenParams?.scale ?? 1.5;
+            const pos = _computeHeadlessPlacement(
+                HyprlandData.monitors,
+                _screenParams?.anchorName ?? "",
+                newW, newH, sc, _screenParams?.side ?? "right"
+            );
+            Quickshell.execDetached(["bash", "-c", _hyprRuleCmd(screenOutput, newW, newH, screenFps, pos, sc, true)]);
             sendToPhone(devId, { t: "screen", state: "size", w: newW, h: newH, output: screenOutput, orient: screenOrient });
         } else if (a === "workspace" && screenOutput) {
-            Hyprland.dispatch(`focusmonitor ${screenOutput}`);
             const to = m.to;
-            if (to === "next") Hyprland.dispatch("workspace m+1");
-            else if (to === "prev") Hyprland.dispatch("workspace m-1");
-            else if (Number(to) >= 1) Hyprland.dispatch(`workspace ${Number(to)}`);
+            const wsArg = to === "next" ? "'m+1'" : (to === "prev" ? "'m-1'" : (Number(to) >= 1 ? String(Number(to)) : ""));
+            if (wsArg) {
+                Quickshell.execDetached(["bash", "-c",
+                    `hyprctl dispatch 'hl.dsp.focus({monitor="${screenOutput}"})' >/dev/null 2>&1 || hyprctl dispatch focusmonitor "${screenOutput}"; ` +
+                    `hyprctl dispatch "hl.dsp.focus({workspace=${wsArg}})" >/dev/null 2>&1 || hyprctl dispatch workspace ${wsArg.replace(/'/g, "")}`
+                ]);
+            }
         } else if (a === "launcher" && screenOutput) {
             Hyprland.dispatch(`focusmonitor ${screenOutput}`);
             GlobalStates.overviewOpen = !GlobalStates.overviewOpen;
@@ -1684,26 +1806,212 @@ Singleton {
         });
     }
 
-    function _pushPerf() {
+    function _sampleAndPushPerf() {
+        if (Object.keys(_perfSubscribers).length === 0 || !(cfg.perf?.enable ?? true)) return;
+        if (perfSampleProc.running) return;
+        perfSampleProc.command = [
+            "bash", "-c", [
+                'echo "NOW_MS=$(date +%s%3N)"',
+                'awk \'/^cpu /{idle=$5+$6; total=$2+$3+$4+$5+$6+$7+$8; printf "CPU_STAT=%.0f %.0f\\n", total, idle; exit}\' /proc/stat 2>/dev/null || true',
+                'awk -F: \'/cpu MHz/{s+=$2; n++} END{if(n>0) printf "CPU_MHZ=%.0f\\n", s/n}\' /proc/cpuinfo 2>/dev/null || true',
+                'if [[ -n "$1" && -r "$1" ]]; then awk \'{printf "CPU_TEMP=%.1f\\n", $1/1000}\' "$1" 2>/dev/null || true; fi',
+                'kind="$2"; card="$3"',
+                'if [[ "$kind" == "intel" && -n "$card" ]]; then',
+                '  echo "GPU_STATE=$(cat "$card/device/power/runtime_status" 2>/dev/null || echo active)"',
+                '  for rf in "$card/gt/gt0/rc6_residency_ms" "$card/gt/rc6_residency_ms"; do',
+                '    [[ -r "$rf" ]] && echo "GPU_RC6=$(cat "$rf")" && break',
+                '  done',
+                '  for cf in "$card/gt_act_freq_mhz" "$card/gt/gt0/rps_act_freq_mhz" "$card/gt_cur_freq_mhz"; do',
+                '    [[ -r "$cf" ]] && echo "GPU_CLK=$(cat "$cf")" && break',
+                '  done',
+                'elif [[ "$kind" == "amd" && -n "$card" ]]; then',
+                '  [[ -r "$card/device/power/runtime_status" ]] && echo "GPU_STATE=$(cat "$card/device/power/runtime_status")"',
+                '  [[ -r "$card/device/gpu_busy_percent" ]] && echo "GPU_PCT=$(cat "$card/device/gpu_busy_percent")"',
+                '  [[ -r "$card/device/mem_info_vram_used" ]] && echo "VRAM_USED=$(cat "$card/device/mem_info_vram_used")"',
+                '  [[ -r "$card/device/mem_info_vram_total" ]] && echo "VRAM_TOTAL=$(cat "$card/device/mem_info_vram_total")"',
+                '  for h in "$card/device/hwmon"/hwmon*; do',
+                '    [[ -r "$h/temp1_input" ]] && awk \'{printf "GPU_TEMP=%.1f\\n", $1/1000}\' "$h/temp1_input"',
+                '    [[ -r "$h/freq1_input" ]] && awk \'{printf "GPU_CLK=%.0f\\n", $1/1000000}\' "$h/freq1_input"',
+                '    [[ -r "$h/power1_average" ]] && awk \'{printf "GPU_PWR=%.1f\\n", $1/1000000}\' "$h/power1_average"',
+                '    break',
+                '  done',
+                'elif [[ "$kind" == "nvidia" ]] && command -v nvidia-smi >/dev/null 2>&1; then',
+                '  nvidia-smi --query-gpu=utilization.gpu,temperature.gpu,clocks.current.graphics,clocks.current.memory,power.draw,fan.speed,memory.used,memory.total --format=csv,noheader,nounits 2>/dev/null | head -n1 | sed "s/^/NV=/" || true',
+                'fi'
+            ].join("\n"),
+            "ii-perf", _cpuTempPath, _gpuKind, _gpuCardPath
+        ];
+        perfSampleProc.running = true;
+    }
+
+    function _emitPerfFromText(sampleText) {
         const subs = Object.keys(_perfSubscribers);
         if (subs.length === 0 || !(cfg.perf?.enable ?? true)) return;
+
+        let nowMs = Date.now();
+        let cpuUsage = Math.max(0, Math.min(1, Number(ResourceUsage.cpuUsage ?? 0)));
+        let cpuClock = null;
+        let cpuTemp = null;
+        let gpuState = "active";
+        let gpuUsage = null;
+        let gpuClock = null;
+        let gpuMemClock = null;
+        let gpuTemp = null;
+        let gpuPower = null;
+        let gpuFan = null;
+        let vramUsed = 0;
+        let vramTotal = 0;
+
+        const lines = String(sampleText ?? "").split("\n");
+        for (let i = 0; i < lines.length; ++i) {
+            const line = lines[i].trim();
+            if (!line) continue;
+            if (line.startsWith("NOW_MS=")) {
+                const parsed = Number(line.slice(7));
+                if (isFinite(parsed) && parsed > 0) nowMs = parsed;
+            } else if (line.startsWith("CPU_STAT=")) {
+                const parts = line.slice(9).trim().split(/\s+/);
+                const tot = Number(parts[0]);
+                const idl = Number(parts[1]);
+                if (isFinite(tot) && isFinite(idl)) {
+                    if (_prevCpuTotal > 0 && tot > _prevCpuTotal) {
+                        const dt = tot - _prevCpuTotal;
+                        const di = Math.max(0, idl - _prevCpuIdle);
+                        cpuUsage = Math.max(0, Math.min(1, 1 - (di / dt)));
+                    }
+                    _prevCpuTotal = tot;
+                    _prevCpuIdle = idl;
+                }
+            } else if (line.startsWith("CPU_MHZ=")) {
+                const v = Number(line.slice(8));
+                if (isFinite(v) && v > 0) cpuClock = Math.round(v);
+            } else if (line.startsWith("CPU_TEMP=")) {
+                const v = Number(line.slice(9));
+                if (isFinite(v)) cpuTemp = v;
+            } else if (line.startsWith("GPU_STATE=")) {
+                gpuState = line.slice(10) || "active";
+            } else if (line.startsWith("GPU_RC6=")) {
+                const rc6 = Number(line.slice(8));
+                if (isFinite(rc6)) {
+                    if (gpuState === "suspended") {
+                        gpuUsage = 0;
+                        _prevGpuRc6Ms = -1;
+                        _prevGpuSampleMs = 0;
+                    } else {
+                        if (_prevGpuRc6Ms >= 0 && _prevGpuSampleMs > 0 && nowMs > _prevGpuSampleMs && rc6 >= _prevGpuRc6Ms) {
+                            const wallDt = nowMs - _prevGpuSampleMs;
+                            const rc6Dt = rc6 - _prevGpuRc6Ms;
+                            gpuUsage = Math.max(0, Math.min(1, 1 - (rc6Dt / wallDt)));
+                        }
+                        _prevGpuRc6Ms = rc6;
+                        _prevGpuSampleMs = nowMs;
+                    }
+                }
+            } else if (line.startsWith("GPU_PCT=")) {
+                const v = Number(line.slice(8));
+                if (isFinite(v)) gpuUsage = Math.max(0, Math.min(1, v / 100));
+            } else if (line.startsWith("GPU_CLK=")) {
+                const v = Number(line.slice(8));
+                if (isFinite(v) && (v > 0 || gpuState !== "suspended")) gpuClock = Math.round(v);
+            } else if (line.startsWith("GPU_TEMP=")) {
+                const v = Number(line.slice(9));
+                if (isFinite(v)) gpuTemp = v;
+            } else if (line.startsWith("GPU_PWR=")) {
+                const v = Number(line.slice(8));
+                if (isFinite(v)) gpuPower = v;
+            } else if (line.startsWith("VRAM_USED=")) {
+                const v = Number(line.slice(10));
+                if (isFinite(v) && v >= 0) vramUsed = Math.round(v);
+            } else if (line.startsWith("VRAM_TOTAL=")) {
+                const v = Number(line.slice(11));
+                if (isFinite(v) && v > 0) vramTotal = Math.round(v);
+            } else if (line.startsWith("NV=")) {
+                const cols = line.slice(3).split(",").map(s => Number(s.trim()));
+                if (isFinite(cols[0])) gpuUsage = Math.max(0, Math.min(1, cols[0] / 100));
+                if (isFinite(cols[1])) gpuTemp = cols[1];
+                if (isFinite(cols[2])) gpuClock = Math.round(cols[2]);
+                if (isFinite(cols[3])) gpuMemClock = Math.round(cols[3]);
+                if (isFinite(cols[4])) gpuPower = cols[4];
+                if (isFinite(cols[5])) gpuFan = Math.round(cols[5]);
+                if (isFinite(cols[6])) vramUsed = Math.round(cols[6] * 1048576);
+                if (isFinite(cols[7])) vramTotal = Math.round(cols[7] * 1048576);
+            }
+        }
+
+        const cpuObj = { name: _cpuModelName || "CPU", usage: cpuUsage };
+        if (cpuTemp !== null) cpuObj.temp = cpuTemp;
+        if (cpuClock !== null) cpuObj.clock = cpuClock;
+
+        const hasGpu = _gpuKind.length > 0;
+        let gpuObj = null;
+        if (hasGpu) {
+            gpuObj = { name: _gpuName || "GPU", state: gpuState };
+            if (gpuUsage !== null) gpuObj.usage = gpuUsage;
+            if (gpuTemp !== null) gpuObj.temp = gpuTemp;
+            if (gpuClock !== null) gpuObj.clock = gpuClock;
+            if (gpuMemClock !== null) gpuObj.memClock = gpuMemClock;
+            if (gpuPower !== null) gpuObj.power = gpuPower;
+            if (gpuFan !== null) gpuObj.fan = gpuFan;
+            if (vramTotal > 0) {
+                gpuObj.vramUsed = vramUsed;
+                gpuObj.vramTotal = vramTotal;
+            }
+        }
+
+        const swapTotalBytes = Math.round((ResourceUsage.swapTotal ?? 0) * 1024);
         const payload = {
             t: "perf",
-            cpu: { usage: Math.round((ResourceUsage.cpuUsage ?? 0) * 100) },
+            cpu: cpuObj,
             ram: {
                 used: Math.round((ResourceUsage.memoryUsed ?? 0) * 1024),
                 total: Math.round((ResourceUsage.memoryTotal ?? 1) * 1024),
                 swapUsed: Math.round((ResourceUsage.swapUsed ?? 0) * 1024),
-                swapTotal: Math.round((ResourceUsage.swapTotal ?? 0) * 1024)
+                swapTotal: swapTotalBytes
             },
             battery: Battery.available ? {
-                percent: Math.round((Battery.percentage ?? 0) * 100),
+                percent: Math.max(0, Math.min(1, Number(Battery.percentage ?? 0))),
                 charging: !!Battery.isCharging,
                 energy: UPower.displayDevice?.energy ?? 0,
                 rate: Battery.energyRate ?? 0,
                 timeLeft: Battery.timeToEmpty ?? 0
-            } : null
+            } : null,
+            hud: {
+                style: "bars",
+                palette: "accent",
+                title: "",
+                uppercase: true,
+                icons: true,
+                fpsTarget: 60,
+                colorFps: true,
+                hotTemp: 85,
+                window: 30,
+                cpuName: "",
+                gpuName: "",
+                show: {
+                    showFps: false,
+                    showCpu: true,
+                    showCpuUsage: true,
+                    showCpuTemp: cpuTemp !== null,
+                    showCpuClock: cpuClock !== null,
+                    showRam: true,
+                    showSwap: swapTotalBytes > 0,
+                    showGpu: hasGpu,
+                    showGpuUsage: hasGpu && (gpuUsage !== null || gpuState === "suspended"),
+                    showGpuTemp: gpuTemp !== null,
+                    showGpuClock: gpuClock !== null,
+                    showGpuMemClock: gpuMemClock !== null,
+                    showGpuPower: gpuPower !== null,
+                    showGpuFan: gpuFan !== null,
+                    showVram: vramTotal > 0,
+                    showBattery: Battery.available,
+                    showBatteryEnergy: Battery.available,
+                    showBatteryPower: Battery.available,
+                    showBatteryTime: Battery.available
+                }
+            }
         };
+        if (gpuObj) payload.gpu = gpuObj;
+
         for (let i = 0; i < subs.length; ++i) {
             sendToPhone(subs[i], payload);
         }
@@ -1816,7 +2124,42 @@ Singleton {
             '    [[ -w "$node" ]] && v4l="${v4l:+$v4l,}$node"',
             '  fi',
             'done',
-            'echo "V4L=$v4l"'
+            'echo "V4L=$v4l"',
+            'cpu_name=$(awk -F: \'/model name/{sub(/^[ \\t]+/, "", $2); print $2; exit}\' /proc/cpuinfo 2>/dev/null || true)',
+            'echo "CPU_NAME=$cpu_name"',
+            'cpu_temp=""',
+            'for h in /sys/class/hwmon/hwmon*; do',
+            '  [[ -r "$h/name" ]] || continue',
+            '  n=$(cat "$h/name" 2>/dev/null)',
+            '  if [[ "$n" == "coretemp" || "$n" == "k10temp" || "$n" == "zenpower" ]]; then',
+            '    [[ -r "$h/temp1_input" ]] && cpu_temp="$h/temp1_input" && break',
+            '  fi',
+            'done',
+            'if [[ -z "$cpu_temp" ]]; then',
+            '  for h in /sys/class/hwmon/hwmon*; do',
+            '    [[ "$(cat "$h/name" 2>/dev/null)" == "acpitz" && -r "$h/temp1_input" ]] && cpu_temp="$h/temp1_input" && break',
+            '  done',
+            'fi',
+            'echo "CPU_TEMP=$cpu_temp"',
+            'gpu_kind=""; gpu_card=""; gpu_name=""',
+            'for c in /sys/class/drm/card[0-9]*; do',
+            '  [[ "$c" == *-* || ! -r "$c/device/uevent" ]] && continue',
+            '  drv=$(sed -n \'s/^DRIVER=//p\' "$c/device/uevent" | head -n1)',
+            '  case "$drv" in',
+            '    nvidia) gpu_kind="nvidia"; gpu_card="$c"; break ;;',
+            '    amdgpu) gpu_kind="amd"; gpu_card="$c" ;;',
+            '    i915|xe) [[ -z "$gpu_kind" ]] && { gpu_kind="intel"; gpu_card="$c"; } ;;',
+            '  esac',
+            'done',
+            'if [[ "$gpu_kind" == "nvidia" ]] && command -v nvidia-smi >/dev/null 2>&1; then',
+            '  gpu_name=$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -n1 || true)',
+            'elif [[ -n "$gpu_card" ]] && command -v lspci >/dev/null 2>&1; then',
+            '  slot=$(sed -n \'s/^PCI_SLOT_NAME=//p\' "$gpu_card/device/uevent" | head -n1)',
+            '  [[ -n "$slot" ]] && gpu_name=$(lspci -s "$slot" 2>/dev/null | sed \'s/^[^:]*:[^:]*: //; s/ (rev [^)]*)$//\' || true)',
+            'fi',
+            'echo "GPU_KIND=$gpu_kind"',
+            'echo "GPU_CARD=$gpu_card"',
+            'echo "GPU_NAME=$gpu_name"'
         ].join("\n")]
         stdout: StdioCollector {
             onStreamFinished: {
@@ -1853,6 +2196,18 @@ Singleton {
                     else if (line.startsWith("V4L=")) {
                         const raw = line.slice(4);
                         nextProbe.v4l2Devices = raw.length > 0 ? raw.split(",") : [];
+                    } else if (line.startsWith("CPU_NAME=")) {
+                        root._cpuModelName = line.slice(9).trim();
+                    } else if (line.startsWith("CPU_TEMP=")) {
+                        root._cpuTempPath = line.slice(9).trim();
+                    } else if (line.startsWith("GPU_KIND=")) {
+                        root._gpuKind = line.slice(9).trim();
+                    } else if (line.startsWith("GPU_CARD=")) {
+                        root._gpuCardPath = line.slice(9).trim();
+                    } else if (line.startsWith("GPU_NAME=")) {
+                        const rawGpu = line.slice(9).trim();
+                        const bracket = /\[([^\]]+)\]/.exec(rawGpu);
+                        root._gpuName = bracket ? bracket[1] : rawGpu;
                     }
                 }
                 root.capsProbe = nextProbe;
@@ -1860,6 +2215,16 @@ Singleton {
                 root._syncDaemon();
                 if (root.anyConnected) root._broadcastHello();
             }
+        }
+    }
+
+    Process {
+        id: perfSampleProc
+        stdout: StdioCollector {
+            onStreamFinished: root._emitPerfFromText(text)
+        }
+        onExited: (exitCode, _) => {
+            if (exitCode !== 0) root._emitPerfFromText("");
         }
     }
 
@@ -1911,17 +2276,49 @@ Singleton {
     }
 
     Process {
+        id: screenPrepProc
+        stdout: StdioCollector {
+            onStreamFinished: root._onMonitorsProbedForScreen(text)
+        }
+        onExited: (exitCode, _) => {
+            if (exitCode !== 0 && root.screenState === "starting") {
+                root.screenError = "Failed probing Hyprland monitors";
+                root.screenState = "error";
+                if (root._screenParams?.fromPhone) root.sendToPhone(root.screenDevId, { t: "screen", err: "output" });
+                root._cleanupScreenSession();
+            }
+        }
+    }
+
+    Process {
         id: screenSetupProc
+        stdout: StdioCollector {
+            onStreamFinished: {
+                if (root.screenState !== "starting") return;
+                const trimmed = text.trim();
+                if (!trimmed) return;
+                if (root.screenMode === "extend") {
+                    try {
+                        const mons = JSON.parse(trimmed);
+                        const hl = mons.find(m => m && m.name === "II-PHONE");
+                        if (hl && hl.width > 0 && hl.height > 0) {
+                            const turned = Number(hl.transform ?? 0) % 2 === 1;
+                            root.screenWidth = Math.max(2, Math.round((turned ? hl.height : hl.width) / 2) * 2);
+                            root.screenHeight = Math.max(2, Math.round((turned ? hl.width : hl.height) / 2) * 2);
+                        }
+                    } catch (_) {}
+                }
+                root._armHelperScreenSession();
+            }
+        }
         onExited: (exitCode, _) => {
             if (root.screenState !== "starting") return;
             if (exitCode !== 0) {
-                root.screenError = "Failed creating virtual monitor II-PHONE";
+                root.screenError = "Failed configuring Hyprland output";
                 root.screenState = "error";
-                root.sendToPhone(root.screenDevId, { t: "screen", err: "output" });
+                if (root._screenParams?.fromPhone) root.sendToPhone(root.screenDevId, { t: "screen", err: "output" });
                 root._cleanupScreenSession();
-                return;
             }
-            root._armHelperScreenSession();
         }
     }
 
@@ -1968,7 +2365,7 @@ Singleton {
         interval: 1000
         repeat: true
         running: root.anyConnected && Object.keys(root._perfSubscribers).length > 0 && (root.cfg.perf?.enable ?? true)
-        onTriggered: root._pushPerf()
+        onTriggered: root._sampleAndPushPerf()
     }
 
     PwObjectTracker {
@@ -2059,6 +2456,7 @@ Singleton {
         function ping() { root.pingPhone(); }
         function ring() { root.ringPhone(); }
         function sendFile(path: string) { root.sendFile("", path); }
+        function reprobe() { root.probeEnvironment(); }
         function status(): string {
             return JSON.stringify({
                 installed: root.helperInstalled,
