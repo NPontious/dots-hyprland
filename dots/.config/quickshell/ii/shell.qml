@@ -31,6 +31,8 @@ ShellRoot {
         Wallpapers.load()
         Updates.load()
         AgentUsageService.load()
+        IiLinkService.load()
+        IiLinkUsbService.load()
     }
 
 

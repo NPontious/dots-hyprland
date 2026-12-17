@@ -627,6 +627,64 @@ Singleton {
                 property JsonObject calendar: JsonObject {
                     property bool force2CharDayOfWeek: true
                 }
+                property JsonObject iiTools: JsonObject {
+                    property bool enable: true
+                    property int port: 47210
+                    property bool awayFromHome: true
+                    property bool wakeOnLan: true
+                    property bool pcLink: true
+                    property bool usb: true
+                    property JsonObject remote: JsonObject {
+                        property bool enable: true
+                        property bool power: false
+                        property bool unlock: false
+                    }
+                    property JsonObject audio: JsonObject {
+                        property bool enable: true
+                    }
+                    property JsonObject media: JsonObject {
+                        property bool enable: true
+                    }
+                    property JsonObject pcMedia: JsonObject {
+                        property bool enable: true
+                    }
+                    property JsonObject touchpad: JsonObject {
+                        property bool enable: true
+                    }
+                    property JsonObject clipboard: JsonObject {
+                        property bool enable: true
+                        property bool history: false
+                    }
+                    property JsonObject share: JsonObject {
+                        property bool enable: true
+                    }
+                    property JsonObject notifications: JsonObject {
+                        property bool enable: true
+                    }
+                    property JsonObject calls: JsonObject {
+                        property bool enable: true
+                    }
+                    property JsonObject files: JsonObject {
+                        property bool enable: true
+                    }
+                    property JsonObject mic: JsonObject {
+                        property bool enable: true
+                    }
+                    property JsonObject camera: JsonObject {
+                        property bool enable: true
+                        property string output: "auto"
+                        property string device: ""
+                    }
+                    property JsonObject screen: JsonObject {
+                        property bool enable: true
+                        property bool wireless: true
+                        property bool keepPcAudio: true
+                        property bool hevc: false
+                    }
+                    property JsonObject perf: JsonObject {
+                        property bool enable: true
+                    }
+                }
             }
         }
     }

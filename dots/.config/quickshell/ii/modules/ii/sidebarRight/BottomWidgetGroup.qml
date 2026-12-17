@@ -6,6 +6,7 @@ import qs.modules.ii.sidebarRight.calendar
 import qs.modules.ii.sidebarRight.agentUsage
 import qs.modules.ii.sidebarRight.pomodoro
 import qs.modules.ii.sidebarRight.tailscaleMachines
+import qs.modules.ii.sidebarRight.phone
 import QtQuick
 import QtQuick.Layouts
 
@@ -42,6 +43,12 @@ Rectangle {
             "name": Translation.tr("Tailscale"),
             "icon": "vpn_lock",
             "widget": "tailscaleMachines/TailscaleWidget.qml"
+        },
+        {
+            "type": "phone",
+            "name": Translation.tr("Phone"),
+            "icon": "smartphone",
+            "widget": "phone/PhoneWidget.qml"
         },
     ]
 
