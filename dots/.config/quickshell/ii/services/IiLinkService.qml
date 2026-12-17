@@ -205,6 +205,7 @@ Singleton {
     property double _prevGpuRc6Ms: -1
     property double _prevCpuTotal: 0
     property double _prevCpuIdle: 0
+    property bool _hasHyprLua: true
     readonly property string _observedClipboard: String(Quickshell.clipboardText ?? "")
     readonly property MprisPlayer trackedPcPlayer: _activePcMediaPlayer()
 
@@ -1412,7 +1413,8 @@ Singleton {
             if (GlobalStates.screenLocked) { replyErr("locked"); return; }
             const ws = Number(arg);
             if (!ws || ws < 1 || ws > 100) { replyErr("bad_arg"); return; }
-            Hyprland.dispatch(`workspace ${ws}`);
+            if (_hasHyprLua) Hyprland.dispatch(`hl.dsp.focus({ workspace = ${ws} })`);
+            else Hyprland.dispatch(`workspace ${ws}`);
             replyOk();
         } else if (a === "volume") {
             if (!(cfg.audio?.enable ?? true)) { replyErr("disabled"); return; }
@@ -1639,7 +1641,8 @@ Singleton {
                 ]);
             }
         } else if (a === "launcher" && screenOutput) {
-            Hyprland.dispatch(`focusmonitor ${screenOutput}`);
+            if (_hasHyprLua) Hyprland.dispatch(`hl.dsp.focus({ monitor = ${JSON.stringify(screenOutput)} })`);
+            else Hyprland.dispatch(`focusmonitor ${screenOutput}`);
             GlobalStates.overviewOpen = !GlobalStates.overviewOpen;
         } else if (a === "audio" && screenTransport === "wifi") {
             if (!(cfg.screen?.wireless ?? true) || !capsProbe.ffmpeg) {
@@ -2118,13 +2121,15 @@ Singleton {
             'v4l=""',
             'for d in /sys/class/video4linux/video*; do',
             '  [[ -f "$d/name" ]] || continue',
+            '  devnode="/dev/$(basename "$d")"',
+            '  [[ -w "$devnode" ]] || continue',
             '  name=$(tr "[:upper:]" "[:lower:]" < "$d/name")',
-            '  if [[ "$name" == *v4l2loopback* || "$name" == *loopback* || "$name" == *ii-tools* || "$name" == *dummy* ]]; then',
-            '    node="/dev/$(basename "$d")"',
-            '    [[ -w "$node" ]] && v4l="${v4l:+$v4l,}$node"',
+            '  if [[ -d "/sys/devices/virtual/video4linux/$(basename "$d")" || "$name" == *v4l2loopback* || "$name" == *loopback* || "$name" == *ii-tools* || "$name" == *dummy* ]]; then',
+            '    v4l="${v4l:+$v4l,}$devnode"',
             '  fi',
             'done',
             'echo "V4L=$v4l"',
+            'hyprctl eval "return 1" >/dev/null 2>&1 && echo "HYPR_LUA=1" || echo "HYPR_LUA=0"',
             'cpu_name=$(awk -F: \'/model name/{sub(/^[ \\t]+/, "", $2); print $2; exit}\' /proc/cpuinfo 2>/dev/null || true)',
             'echo "CPU_NAME=$cpu_name"',
             'cpu_temp=""',
@@ -2196,6 +2201,10 @@ Singleton {
                     else if (line.startsWith("V4L=")) {
                         const raw = line.slice(4);
                         nextProbe.v4l2Devices = raw.length > 0 ? raw.split(",") : [];
+                    } else if (line === "HYPR_LUA=1") {
+                        root._hasHyprLua = true;
+                    } else if (line === "HYPR_LUA=0") {
+                        root._hasHyprLua = false;
                     } else if (line.startsWith("CPU_NAME=")) {
                         root._cpuModelName = line.slice(9).trim();
                     } else if (line.startsWith("CPU_TEMP=")) {

@@ -33,6 +33,7 @@ Item {
     )
 
     onStatsTabVisibleChanged: IiLinkService.setPhonePerfSubscribed(statsTabVisible)
+    Component.onCompleted: IiLinkService.probeEnvironment()
     Component.onDestruction: IiLinkService.setPhonePerfSubscribed(false)
 
     function _formatBytes(bytes) {
@@ -506,7 +507,9 @@ Item {
                                     }
                                     StyledText {
                                         text: !camRow.camCapable
-                                            ? Translation.tr("Needs ffmpeg + v4l2loopback or gst")
+                                            ? (!IiLinkService.capsProbe.ffmpeg
+                                                ? Translation.tr("Install ffmpeg (+ v4l2loopback or gst)")
+                                                : Translation.tr("Needs v4l2loopback or gst-launch-1.0"))
                                             : (IiLinkService.cameraState === "live"
                                                 ? Translation.tr("Live -> %1").arg(IiLinkService.cameraDeviceNode || IiLinkService.cameraSinkKind || "camera")
                                                 : (IiLinkService.cameraAsking ? Translation.tr("Accept on phone...") : Translation.tr("Virtual V4L2/PipeWire camera")))
