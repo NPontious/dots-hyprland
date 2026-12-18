@@ -16,7 +16,9 @@ Singleton {
     property bool loaded: false
     property bool adbAvailable: false
     property bool udevAvailable: false
-    property var usbDevices: []
+    // Mirror can use any ADB transport. Keep reverse tunnels USB-only.
+    property var adbDevices: []
+    readonly property var usbDevices: adbDevices.filter(device => !device.wireless)
     property bool refreshing: false
 
     readonly property bool enabled: (Config.options?.iiTools?.enable ?? false) && (Config.options?.iiTools?.usb ?? true)
@@ -33,7 +35,7 @@ Singleton {
 
     function refreshDevices() {
         if (!adbAvailable) {
-            usbDevices = [];
+            adbDevices = [];
             devicesUpdated();
             return;
         }
@@ -115,14 +117,13 @@ Singleton {
         const m = /^(\S+)\s+(device|unauthorized|offline|recovery|sideload)(?:\s+(.*))?$/.exec(trimmed);
         if (!m) return null;
         const serial = m[1];
-        // Ignore wireless ADB endpoints so we only tunnel over real USB cables
-        if (serial.includes(":") || serial.endsWith("._adb-tls-connect._tcp")) return null;
         const status = m[2];
         const rest = m[3] ?? "";
         const modelMatch = /\bmodel:(\S+)/.exec(rest);
         const tidMatch = /\btransport_id:(\S+)/.exec(rest);
         return {
             serial: serial,
+            wireless: serial.includes(":") || serial.includes("._adb-tls-connect._tcp"),
             status: status,
             model: modelMatch ? modelMatch[1].replace(/_/g, " ") : "",
             transportId: tidMatch ? tidMatch[1] : ""
@@ -159,7 +160,7 @@ Singleton {
                     const entry = root._parseAdbLine(lines[i]);
                     if (entry) parsed.push(entry);
                 }
-                root.usbDevices = parsed;
+                root.adbDevices = parsed;
                 root.refreshing = false;
                 root.devicesUpdated();
                 if (root.pendingRefresh) {
@@ -171,7 +172,7 @@ Singleton {
         onExited: (exitCode, exitStatus) => {
             if (root.refreshing) {
                 root.refreshing = false;
-                root.usbDevices = [];
+                root.adbDevices = [];
                 root.devicesUpdated();
             }
         }

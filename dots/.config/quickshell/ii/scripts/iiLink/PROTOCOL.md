@@ -339,8 +339,8 @@ Needs `voice` in the shell's `caps` (Settings → ii tools → Voice console, `i
 
 ## Phone performance
 
-In the ii shell, open the phone sidebar with **Super+A** or the phone icon and
-select **Stats** to see the phone's own load. The phone announces `phonePerf`
+In the ii shell, press **Super+A** to open the phone sidebar and select
+**Stats** to see the phone's own load. The phone announces `phonePerf`
 in its `caps` while sharing this data.
 
 | Direction | Message | |
@@ -355,6 +355,21 @@ zone of each group in °C; `procs` the busiest processes over ~10 s (`cpu` as a 
 whole phone, `label` the app's name); `health`, `storage` and `hal` (the thermal HAL's
 named sensors) refresh about once a minute. Absent without Shizuku: the shell shows what it
 has.
+
+## Android screen on the PC
+
+Press **Super+A**, select **Mirror**, then click **Start** beside the phone.
+Enable USB debugging and approve the PC on the phone, or connect over wireless
+ADB first. **Refresh** lists the devices reported by `adb devices -l`.
+ADB authorization is separate from ii-tools pairing.
+
+The sidebar embeds scrcpy using Qt Wayland Compositor. Mouse and keyboard input
+go to the selected phone. Audio stays on the phone. **Stop**, leaving the tab,
+closing the sidebar, or locking the desktop ends the session. To show the PC
+on the phone, use **Quick → Second Screen**.
+
+Install `android-tools` and `scrcpy`. On NixOS, if scrcpy is missing from
+`PATH`, pressing **Start** fetches `nixpkgs#scrcpy` without changing the profile.
 
 ## Phone sidebar actions
 

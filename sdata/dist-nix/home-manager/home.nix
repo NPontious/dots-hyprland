@@ -151,6 +151,8 @@ quickshell, home_attrs, ... }:
       tesseract #tesseract
       #tesseract-data-eng (TODO: Seems not available as nixpkg)
       wf-recorder #wf-recorder
+      android-tools # adb for Android devices
+      scrcpy # phone sidebar mirroring
 
 
       ### illogical-impulse-toolkit

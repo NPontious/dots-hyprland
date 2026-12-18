@@ -319,6 +319,10 @@ Item {
                 buttonText: Translation.tr("Hosts")
                 buttonIcon: "devices"
             }
+            SecondaryTabButton {
+                buttonText: Translation.tr("Mirror")
+                buttonIcon: "screen_share"
+            }
         }
 
         // 3. Swipe Pages
@@ -328,6 +332,8 @@ Item {
             Layout.fillHeight: true
             clip: true
             currentIndex: tabBar.currentIndex
+            // Horizontal drags on the mirrored display belong to Android.
+            interactive: !mirrorPage.item?.mirroring
 
             // ── TAB 0: Quick Actions & Hardware Controls ──────────────────────
             Flickable {
@@ -538,7 +544,7 @@ Item {
                                             ? Translation.tr("wf-recorder missing")
                                             : (IiLinkService.screenState === "live"
                                                 ? `${IiLinkService.screenMode} • ${IiLinkService.screenOutput} (${IiLinkService.screenEncoder || IiLinkService.screenTransport})`
-                                                : (IiLinkService.screenError || Translation.tr("Extend (II-PHONE) or Mirror")))
+                                                : (IiLinkService.screenError || Translation.tr("PC screen on phone")))
                                         font.pixelSize: Appearance.font.pixelSize.smallest
                                         color: IiLinkService.screenError ? Appearance.colors.colError : Appearance.colors.colSubtext
                                         elide: Text.ElideRight
@@ -1150,6 +1156,14 @@ Item {
                         }
                     }
                 }
+            }
+
+            // ── TAB 4: Android screen on this PC ─────────────────────────────
+            Loader {
+                id: mirrorPage
+                active: SwipeView.isCurrentItem && GlobalStates.sidebarLeftOpen
+                    && IiLinkService.helperInstalled && !GlobalStates.screenLocked && !pairDialog.open
+                sourceComponent: PhoneMirror {}
             }
         }
     }

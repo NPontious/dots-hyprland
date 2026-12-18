@@ -160,6 +160,8 @@ Tips:
   - Used as data for tesseract.
 - `wf-recorder`
   - Used in Quickshell config.
+- `android-tools` and `scrcpy`
+  - The phone sidebar uses ADB to find Android devices and scrcpy to display and control their screens.
 
 
 ## illogical-impulse-toolkit

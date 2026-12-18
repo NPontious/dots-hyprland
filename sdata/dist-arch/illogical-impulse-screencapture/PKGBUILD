@@ -1,7 +1,7 @@
 groups=(illogical-impulse)
 pkgname=illogical-impulse-screencapture
 pkgver=1.0
-pkgrel=2
+pkgrel=3
 pkgdesc='Illogical Impulse Screenshot and Recording Dependencies'
 arch=(any)
 license=(None)
@@ -12,4 +12,8 @@ depends=(
   tesseract
   tesseract-data-eng
   wf-recorder
+)
+optdepends=(
+  'android-tools: Find Android devices in the phone sidebar'
+  'scrcpy: Mirror and control Android screens in the phone sidebar'
 )
