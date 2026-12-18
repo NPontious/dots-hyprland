@@ -23,7 +23,9 @@ Rectangle {
     property string manualPort: "47210"
     property string manualCode: ""
     property string manualFp: ""
-    property string manualName: ""
+    property string inputError: ""
+    readonly property bool canJoin: IiLinkService.validPcCode(manualHost.trim(), manualPort.trim(),
+        manualFp.trim(), manualCode.trim())
 
     visible: open
     color: Appearance.colors.colScrim
@@ -40,27 +42,44 @@ Rectangle {
 
     function openPcPairing(prefill) {
         mode = "pc";
-        if (prefill) {
-            manualHost = prefill.addr || "";
-            manualPort = String(prefill.port || 47210);
-            manualFp = prefill.fp || "";
-            manualName = prefill.name || "";
-        } else {
-            manualHost = "";
-            manualPort = "47210";
-            manualFp = "";
-            manualName = "";
-        }
-        manualCode = "";
+        fillPcFields(prefill);
         open = true;
+    }
+
+    function fillPcFields(peer) {
+        manualHost = peer?.addr ?? "";
+        manualPort = String(peer?.port ?? 47210);
+        manualFp = peer?.fp ?? "";
+        manualCode = peer?.secret ?? "";
+        inputError = "";
+    }
+
+    function pasteInvite() {
+        const peer = IiLinkService.parsePcInvite(Quickshell.clipboardText);
+        if (peer) fillPcFields(peer);
+        else inputError = Translation.tr("The clipboard has no valid PC invite.");
+    }
+
+    function pairingError(code) {
+        switch (code) {
+        case "bad_secret":
+        case "bad_code": return Translation.tr("Incorrect PIN. Generate a new invite.");
+        case "expired":
+        case "not_pairing": return Translation.tr("The invite has expired or closed. Generate a new one.");
+        case "certificate": return Translation.tr("Certificate mismatch. Check the host and fingerprint.");
+        case "unreachable": return Translation.tr("Cannot reach this PC. Check its address and port.");
+        case "same_pc": return Translation.tr("Use the invite from the other PC.");
+        default: return code;
+        }
     }
 
     function close() {
         if (mode === "phone" && IiLinkService.pairingActive) {
             IiLinkService.cancelPairing();
-        } else if (mode === "pc" && IiLinkService.pcPairState?.active) {
+        } else if (mode === "pc" && IiLinkService.pcOpening) {
             IiLinkService.cancelPcPairing();
         }
+        manualCode = "";
         open = false;
     }
 
@@ -80,9 +99,10 @@ Rectangle {
                 root.open = false;
             }
         }
-        function onPcPairStateChanged() {
-            if (root.open && root.mode === "pc" && IiLinkService.pcPairState?.error) {
-                // Keep open so error displays cleanly
+        function onPcLinked() {
+            if (root.open && root.mode === "pc") {
+                root.manualCode = "";
+                root.open = false;
             }
         }
     }
@@ -242,117 +262,128 @@ Rectangle {
                 Layout.fillWidth: true
                 spacing: 8
 
-                // Option 1: Show 6-digit code on THIS PC
-                Rectangle {
-                    Layout.fillWidth: true
-                    implicitHeight: hostBox.implicitHeight + 14
-                    radius: Appearance.rounding.small
-                    color: Appearance.colors.colLayer2
-                    ColumnLayout {
-                        id: hostBox
-                        anchors { fill: parent; margins: 7 }
-                        spacing: 4
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            StyledText {
-                                Layout.fillWidth: true
-                                text: Translation.tr("Host code for other PC")
-                                font.pixelSize: Appearance.font.pixelSize.smaller
-                                font.weight: Font.DemiBold
-                                color: Appearance.colors.colOnSurface
-                            }
-                            DialogButton {
-                                buttonText: IiLinkService.pcPairState?.active
-                                    ? Translation.tr("Close")
-                                    : Translation.tr("Generate PIN")
-                                onClicked: {
-                                    if (IiLinkService.pcPairState?.active) IiLinkService.cancelPcPairing();
-                                    else IiLinkService.openPcCode();
-                                }
-                            }
-                        }
-
-                        RowLayout {
-                            visible: !!(IiLinkService.pcPairState?.active && IiLinkService.pcPairState?.secret)
-                            Layout.fillWidth: true
-                            spacing: 8
-                            StyledText {
-                                text: IiLinkService.pcPairState?.secret ?? ""
-                                font.family: Appearance.font.family.monospace
-                                font.pixelSize: Appearance.font.pixelSize.large
-                                font.weight: Font.Bold
-                                color: Appearance.colors.colPrimary
-                            }
-                            StyledText {
-                                Layout.fillWidth: true
-                                text: `FP ${(IiLinkService.fingerprint || "").slice(0, 8)} • :${IiLinkService.readyPort}`
-                                font.family: Appearance.font.family.monospace
-                                font.pixelSize: Appearance.font.pixelSize.smallest
-                                color: Appearance.colors.colSubtext
-                                elide: Text.ElideRight
-                            }
-                        }
-                    }
-                }
-
-                // Option 2: Join another PC by LAN or Tailscale IP
-                StyledText {
-                    text: Translation.tr("Or enter remote PC IP / Tailscale + PIN")
-                    font.pixelSize: Appearance.font.pixelSize.smaller
-                    color: Appearance.colors.colSubtext
-                }
-
                 RowLayout {
                     Layout.fillWidth: true
-                    spacing: 6
-                    MaterialTextField {
-                        id: hostField
+                    StyledText {
                         Layout.fillWidth: true
-                        placeholderText: Translation.tr("IP / Tailscale DNS")
-                        text: root.manualHost
-                        onTextChanged: root.manualHost = text
-                    }
-                    MaterialTextField {
-                        id: portField
-                        implicitWidth: 68
-                        placeholderText: "47210"
-                        text: root.manualPort
-                        onTextChanged: root.manualPort = text
-                    }
-                }
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 6
-                    MaterialTextField {
-                        id: pinField
-                        Layout.fillWidth: true
-                        placeholderText: Translation.tr("6-digit PIN from remote host")
-                        text: root.manualCode
-                        onTextChanged: root.manualCode = text
+                        text: Translation.tr("Host on this PC")
+                        font.pixelSize: Appearance.font.pixelSize.smaller
+                        font.weight: Font.DemiBold
                     }
                     DialogButton {
-                        buttonText: Translation.tr("Connect")
-                        enabled: root.manualHost.trim().length > 0 && root.manualCode.trim().length > 0
+                        buttonText: IiLinkService.pcOpening ? Translation.tr("Cancel") : Translation.tr("Generate PIN")
+                        enabled: !IiLinkService.pcPairingRequested || IiLinkService.pcOpening
                         onClicked: {
-                            IiLinkService.joinPcCode(
-                                root.manualFp,
-                                [root.manualHost.trim()],
-                                Number(root.manualPort) || 47210,
-                                root.manualCode.trim(),
-                                root.manualName || root.manualHost.trim()
-                            );
-                            root.open = false;
+                            root.inputError = "";
+                            if (IiLinkService.pcOpening) IiLinkService.cancelPcPairing();
+                            else root.inputError = IiLinkService.openPcCode();
+                        }
+                    }
+                }
+
+                ColumnLayout {
+                    visible: IiLinkService.pcPairState.active
+                    Layout.fillWidth: true
+                    spacing: 6
+                    RowLayout {
+                        Layout.fillWidth: true
+                        StyledText {
+                            Layout.fillWidth: true
+                            text: IiLinkService.pcPairState.secret ?? ""
+                            font.family: Appearance.font.family.monospace
+                            font.pixelSize: Appearance.font.pixelSize.large
+                            font.weight: Font.Bold
+                            color: Appearance.colors.colPrimary
+                        }
+                        DialogButton {
+                            buttonText: Translation.tr("Copy Invite")
+                            enabled: IiLinkService.pcInvite().length > 0
+                            onClicked: Quickshell.clipboardText = IiLinkService.pcInvite()
+                        }
+                    }
+                    StyledText {
+                        Layout.fillWidth: true
+                        text: `${IiLinkService.pcPairState.hosts?.[0] ?? ""}:${IiLinkService.pcPairState.port ?? ""}\n${IiLinkService.pcPairState.fp ?? ""}`
+                        font.family: Appearance.font.family.monospace
+                        font.pixelSize: Appearance.font.pixelSize.smallest
+                        wrapMode: Text.WrapAnywhere
+                    }
+                    StyledText {
+                        Layout.fillWidth: true
+                        text: Translation.tr("Share privately. The invite works once for two minutes. Keep this window open.")
+                        font.pixelSize: Appearance.font.pixelSize.smaller
+                        color: Appearance.colors.colSubtext
+                        wrapMode: Text.WordWrap
+                    }
+                }
+
+                ColumnLayout {
+                    visible: !IiLinkService.pcOpening
+                    enabled: !IiLinkService.pcPairingRequested
+                    Layout.fillWidth: true
+                    spacing: 6
+                    RowLayout {
+                        Layout.fillWidth: true
+                        StyledText {
+                            Layout.fillWidth: true
+                            text: Translation.tr("Join another PC")
+                            font.pixelSize: Appearance.font.pixelSize.smaller
+                            font.weight: Font.DemiBold
+                        }
+                        DialogButton {
+                            buttonText: Translation.tr("Paste Invite")
+                            onClicked: root.pasteInvite()
+                        }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+                        MaterialTextField {
+                            Layout.fillWidth: true
+                            placeholderText: Translation.tr("IP / Tailscale DNS")
+                            text: root.manualHost
+                            onTextEdited: root.manualHost = text
+                        }
+                        MaterialTextField {
+                            Layout.preferredWidth: 80
+                            placeholderText: Translation.tr("Port")
+                            text: root.manualPort
+                            onTextEdited: root.manualPort = text
+                        }
+                    }
+                    MaterialTextField {
+                        Layout.fillWidth: true
+                        placeholderText: Translation.tr("TLS fingerprint (64 hex digits)")
+                        text: root.manualFp
+                        font.family: Appearance.font.family.monospace
+                        font.pixelSize: Appearance.font.pixelSize.smallest
+                        wrapMode: TextInput.NoWrap
+                        onTextEdited: root.manualFp = text
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+                        MaterialTextField {
+                            Layout.fillWidth: true
+                            placeholderText: Translation.tr("6-digit PIN")
+                            text: root.manualCode
+                            onTextEdited: root.manualCode = text
+                        }
+                        DialogButton {
+                            buttonText: IiLinkService.pcJoining ? Translation.tr("Connecting…") : Translation.tr("Connect")
+                            enabled: root.canJoin
+                            onClicked: root.inputError = IiLinkService.joinPcCode(root.manualFp.trim(),
+                                root.manualHost.trim(), root.manualPort.trim(), root.manualCode.trim())
                         }
                     }
                 }
 
                 StyledText {
-                    visible: (IiLinkService.pcPairState?.error?.length ?? 0) > 0
                     Layout.fillWidth: true
-                    text: `Error: ${IiLinkService.pcPairState?.error ?? ""}`
-                    font.pixelSize: Appearance.font.pixelSize.smallest
+                    text: root.inputError || root.pairingError(IiLinkService.pcPairState.error)
+                    visible: text.length > 0
+                    wrapMode: Text.WordWrap
+                    font.pixelSize: Appearance.font.pixelSize.smaller
                     color: Appearance.colors.colError
                 }
             }

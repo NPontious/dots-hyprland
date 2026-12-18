@@ -986,10 +986,22 @@ Item {
                                     color: Appearance.colors.colOnSurface
                                 }
                                 StyledSwitch {
-                                    checked: Config.options?.iiTools?.awayFromHome ?? true
-                                    onCheckedChanged: {
-                                        if (Config.options?.iiTools) Config.options.iiTools.awayFromHome = checked;
-                                    }
+                                    checked: IiLinkService.cfg.awayFromHome ?? true
+                                    onToggled: IiLinkService.cfg.awayFromHome = checked
+                                }
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                StyledText {
+                                    Layout.fillWidth: true
+                                    text: Translation.tr("Link with other PCs")
+                                    font.pixelSize: Appearance.font.pixelSize.smaller
+                                    color: Appearance.colors.colOnSurface
+                                }
+                                StyledSwitch {
+                                    checked: IiLinkService.cfg.pcLink ?? true
+                                    onToggled: IiLinkService.cfg.pcLink = checked
                                 }
                             }
 
@@ -1002,10 +1014,8 @@ Item {
                                     color: Appearance.colors.colOnSurface
                                 }
                                 StyledSwitch {
-                                    checked: Config.options?.iiTools?.wakeOnLan ?? true
-                                    onCheckedChanged: {
-                                        if (Config.options?.iiTools) Config.options.iiTools.wakeOnLan = checked;
-                                    }
+                                    checked: IiLinkService.cfg.wakeOnLan ?? true
+                                    onToggled: IiLinkService.cfg.wakeOnLan = checked
                                 }
                             }
                         }
@@ -1014,6 +1024,7 @@ Item {
                     // Link Actions Row
                     RowLayout {
                         Layout.fillWidth: true
+                        enabled: IiLinkService.featureEnabled && (IiLinkService.cfg.pcLink ?? true) && IiLinkService.helperInstalled
                         spacing: 6
                         DialogButton {
                             Layout.fillWidth: true
@@ -1029,7 +1040,7 @@ Item {
 
                     // Discovered LAN PCs
                     Rectangle {
-                        visible: (IiLinkService.pcFound?.length ?? 0) > 0
+                        visible: (IiLinkService.cfg.pcLink ?? true) && (IiLinkService.pcFound?.length ?? 0) > 0
                         Layout.fillWidth: true
                         implicitHeight: foundCol.implicitHeight + 14
                         radius: Appearance.rounding.small

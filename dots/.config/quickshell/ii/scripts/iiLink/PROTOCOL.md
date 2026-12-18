@@ -782,7 +782,9 @@ phone only introduces them, once; after that it is not needed.
 | shell A → phone | `{"t":"pcPairResult","id":M,"ok":true,"name"}` or `{"ok":false,"code":"unreachable\|certificate\|protocol\|bad_secret\|expired\|not_pairing\|disabled\|same_pc"}` | The outcome. |
 
 `hello` carries `pcLinks: [fp…]` (the PCs already linked) and the cap `pcLink` while
-*Settings → ii tools → Other PCs → Link with other PCs* is on.
+*Phone → Hosts → Link with other PCs* is on. The shell handles one introduction
+at a time. A second request gets `busy`. Only the requesting phone receives the
+secret or result with its original `id`.
 
 **Between the helpers:**
 
@@ -805,10 +807,29 @@ wake the other (`pcWake`). A phone asks any connected PC to wake another with
 `{"t":"wakeFor","targets":[{mac,broadcast}]}` (cap `wakeRelay`), which is what makes Wake work
 from away over Tailscale.
 
-**Without the phone:** `pcPairOpen {code:true}` makes the secret a 6-digit code; one wrong
-`pcPair` closes the window (`pcPairClosed`). `pcDiscover` broadcasts `iilink?` on the link's
-port and answers `pcFound {list:[{fp,name,port,addr}]}`; both screens show the first 8 hex of
-the fingerprint so a stranger answering the broadcast is caught.
+**Without the phone** open *Phone → Hosts → Link Another PC* on both desktops.
+Select *Generate PIN* and *Copy Invite* on the host. Transfer the invite privately
+and keep that dialog open. Select *Paste Invite* on the other PC, check the
+address and fingerprint, then select *Connect*. The invite uses the Tailscale IP
+when the away-from-home route is available, otherwise the first local address.
+You can also enter the host, port, full 64-digit hex fingerprint and PIN manually.
+
+```text
+iilink://pc?v=1&h=<address>&p=<port>&fp=<SHA-256 hex>&s=<six digits>
+```
+
+`pcPairOpen {code:true}` generates the six-digit PIN. It expires after two minutes.
+One wrong attempt closes the window (`pcPairClosed`). ii Link excludes PC invites
+from automatic clipboard sync. LAN discovery uses `pcDiscover` to broadcast
+`iilink?` and returns `pcFound {list:[{fp,name,port,addr}]}`. Verify the discovered
+fingerprint against the host before entering its PIN.
+
+**Quickshell IPC** uses the same invite. On the host run `qs -c ii ipc call iiLink pcOpen`.
+When `status` reports `pcPairing` as `hosting`, retrieve the invite with
+`qs -c ii ipc call iiLink pcInvite`. Use `pcClose` to cancel.
+On the joining PC run `qs -c ii ipc call iiLink pcJoin "$invite"`. The return
+value `joining` means the request was submitted. Check `qs -c ii ipc call iiLink status`
+for `pcPairError`, `pcPeers` and `pcConnected`. Status never includes the PIN.
 
 The dialer pings every 60 s; a socket silent for 200 s is dropped. Each PC pins the other's
 certificate fingerprint from the introduction. Credentials live in `<state>/pcs.json` (0600).

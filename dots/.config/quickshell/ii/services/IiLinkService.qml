@@ -65,10 +65,10 @@ Singleton {
     property bool hasPairedPeersOnDisk: false
     property bool hasPairedPcsOnDisk: false
     property bool pairingRequested: false
-    property bool pcPairingRequested: false
+    readonly property bool pcPairingRequested: _pcRequest !== null
     property int _restartBackoffMs: 1000
 
-    readonly property var cfg: Config.options?.iiTools ?? ({})
+    readonly property var cfg: Config.options?.iiTools ?? Config.options?.waffles?.iiTools ?? ({})
     readonly property bool featureEnabled: cfg.enable ?? true
     readonly property bool wantsDaemon: loaded && featureEnabled && helperInstalled && (
         hasPairedPeersOnDisk ||
@@ -76,7 +76,7 @@ Singleton {
         pairedPeers.length > 0 ||
         pcPeers.length > 0 ||
         pairingRequested ||
-        pcPairingRequested
+        pcPairingRequested || pcDiscovering
     )
 
     property bool helperRunning: helperProc.running
@@ -177,15 +177,12 @@ Singleton {
     property var pcConnectedIds: []     // [fp]
     property var pcFound: []            // [{ fp, name, port, addr }]
     property bool pcDiscovering: false
-    property var pcPairState: ({
-        active: false,
-        secret: "",
-        fp: "",
-        port: 0,
-        name: "",
-        hosts: [],
-        error: ""
-    })
+    // The helper accepts one introduction at a time. Keep phone secrets out of the UI and IPC.
+    property var _pcRequest: null    // {req, op, dev, id} — helper req and original phone id
+    property var pcPairState: ({ active: false, error: "" })
+    readonly property bool pcOpening: _pcRequest?.op === "pcPairOpen" && !_pcRequest.dev
+    readonly property bool pcJoining: _pcRequest?.op === "pcPairJoin" && !_pcRequest.dev
+    signal pcLinked()
     property int _nextPcReq: 1
 
     // ── Internal tracking ─────────────────────────────────────────────────────
@@ -367,6 +364,7 @@ Singleton {
         if (cfg.wallpaper?.enable ?? true) caps.push("wallpaper");
         if (cfg.wallSync?.enable ?? true) caps.push("wallSave");
         if (cfg.wakeOnLan ?? true) caps.push("wakeRelay");
+        if (cfg.pcLink ?? true) caps.push("pcLink");
         return caps;
     }
 
@@ -394,6 +392,7 @@ Singleton {
     function _buildRoutes() {
         const routes = [];
         for (let i = 0; i < readyAddrs.length; ++i) {
+            if (readyAddrs[i] === TailscaleService.selfNode?.ip) continue;
             routes.push({ kind: "lan", addr: readyAddrs[i] });
         }
         if ((cfg.awayFromHome ?? true) && TailscaleService.connected && TailscaleService.selfNode?.ip) {
@@ -402,15 +401,6 @@ Singleton {
             routes.push(route);
         }
         return routes;
-    }
-
-    function _buildPcLinksPayload() {
-        return pcPeers.map(p => ({
-            fp: p.fp,
-            name: p.name,
-            hosts: p.hosts ?? [],
-            connected: pcConnectedIds.includes(p.fp)
-        }));
     }
 
     function _sendHelloAndTopics(devId) {
@@ -422,7 +412,7 @@ Singleton {
             actions: _buildActions(),
             wake: (cfg.wakeOnLan ?? true) ? wakeTargets : [],
             routes: _buildRoutes(),
-            pcLinks: _buildPcLinksPayload()
+            pcLinks: (cfg.pcLink ?? true) ? pcPeers.map(p => p.fp) : []
         });
         sendToPhone(devId, { t: "state", on: _buildStateOn() });
         _pushWorkspaces(devId);
@@ -1049,53 +1039,134 @@ Singleton {
     // Multi-Host PC Link & Wake-on-LAN Controls
     // ══════════════════════════════════════════════════════════════════════════
 
-    function openPcCode() {
-        pcPairingRequested = true;
-        const req = _nextPcReq++;
-        if (!helperInstalled) return;
-        const op = { op: "pcPairOpen", req: req, code: true };
-        if (helperReady) _sendOp(op);
-        else {
-            _pendingOps.push(op);
-            _syncDaemon();
+    function _pcHosts(hosts) {
+        // The helper lists all IPv4 interfaces, including tailscale0, LAN first.
+        const tail = TailscaleService.selfNode?.ip;
+        const result = ((cfg.awayFromHome ?? true) && TailscaleService.connected && tail) ? [tail] : [];
+        for (const host of hosts) {
+            if (host && host !== tail && !result.includes(host)) result.push(host);
         }
+        return result;
     }
 
-    function cancelPcPairing() {
-        pcPairingRequested = false;
-        pcPairState = Object.assign({}, pcPairState, { active: false, secret: "" });
-        if (helperProc.running) _sendOp({ op: "pcPairClose" });
+    function _validPcHost(host) {
+        return typeof host === "string" && /^[a-zA-Z0-9][a-zA-Z0-9.-]{0,63}$/.test(host);
+    }
+
+    function validPcCode(host, port, fp, pin) {
+        return _validPcHost(host) && /^[0-9]{1,5}$/.test(port) && Number(port) > 0 && Number(port) <= 65535
+            && /^[0-9a-f]{64}$/i.test(fp) && /^[0-9]{6}$/.test(pin);
+    }
+
+    function pcInvite() {
+        const p = pcPairState;
+        if (!p.active || !validPcCode(p.hosts[0], p.port, p.fp, p.secret)) return "";
+        return `iilink://pc?v=1&h=${p.hosts[0]}&p=${p.port}&fp=${p.fp}&s=${p.secret}`;
+    }
+
+    function parsePcInvite(text) {
+        const match = /^iilink:\/\/pc\?v=1&h=([^&]+)&p=(\d+)&fp=([\da-fA-F]+)&s=(\d+)$/.exec(String(text).trim());
+        if (!match || !validPcCode(match[1], match[2], match[3], match[4])) return null;
+        return { addr: match[1], port: Number(match[2]), fp: match[3].toLowerCase(), secret: match[4] };
+    }
+
+    function _startPcRequest(op, dev, id) {
+        if (!featureEnabled || !(cfg.pcLink ?? true)) return "disabled";
+        if (!helperInstalled) return "unavailable";
+        if (_pcRequest) return "busy";
+        op.req = _nextPcReq++;
+        _pcRequest = { req: op.req, op: op.op, dev: dev, id: id };
+        pcPairState = { active: false, error: "" };
+        _sendOp(op);
+        return "";
+    }
+
+    function openPcCode() {
+        return _startPcRequest({ op: "pcPairOpen", code: true });
+    }
+
+    function joinPcCode(fp, host, port, pin) {
+        if (!validPcCode(host, port, fp, pin)) return "bad_arg";
+        return _startPcRequest({ op: "pcPairJoin", fp: fp.toLowerCase(), hosts: [host],
+            port: Number(port), secret: pin });
+    }
+
+    function _phonePcPair(dev, m) {
+        const open = m.t === "pcPairOpen";
+        let err;
+        if (open) {
+            err = _startPcRequest({ op: "pcPairOpen", code: false }, dev, m.id);
+        } else if (!Array.isArray(m.hosts) || !m.hosts.some(_validPcHost)
+                || typeof m.fp !== "string" || !/^[0-9a-f]{64}$/i.test(m.fp)
+                || !Number.isInteger(m.port) || m.port < 1 || m.port > 65535
+                || typeof m.secret !== "string" || !m.secret.length) {
+            err = "bad_arg";
+        } else {
+            err = _startPcRequest({ op: "pcPairJoin", fp: m.fp, hosts: m.hosts.filter(_validPcHost).slice(0, 8),
+                port: m.port, secret: m.secret, name: m.name }, dev, m.id);
+        }
+        if (err) sendToPhone(dev, open ? { t: "pcPairInfo", id: m.id, err: err }
+            : { t: "pcPairResult", id: m.id, ok: false, code: err });
+    }
+
+    function _resetPcRequest(error) {
+        pcWindowTimer.stop();
+        _pcRequest = null;
+        pcPairState = { active: false, error: error || "" };
+    }
+
+    function cancelPcPairing(error) {
+        if (_pcRequest?.op !== "pcPairOpen") return;
+        const req = _pcRequest.req;
+        _pendingOps = _pendingOps.filter(op => op.req !== req);
+        if (helperReady) _sendOp({ op: "pcPairClose" });
+        _resetPcRequest(_pcRequest.dev ? "" : error);
+        _syncDaemon();
+    }
+
+    function _handlePcPairEvent(ev) {
+        const pending = _pcRequest;
+        if (!pending || (ev.req !== undefined && ev.req !== pending.req)) return;
+        const { dev, id } = pending;
+        const opening = pending.op === "pcPairOpen";
+        if (ev.ev === "pcPairOpen") {
+            const hosts = _pcHosts(ev.hosts ?? []);
+            if (dev) {
+                sendToPhone(dev, ev.err ? { t: "pcPairInfo", id: id, err: ev.err }
+                    : { t: "pcPairInfo", id: id, secret: ev.secret, fp: ev.fp,
+                        port: ev.port, name: ev.name, hosts: hosts });
+            }
+            if (!ev.err) {
+                pcWindowTimer.restart();
+                if (!dev) pcPairState = { active: true, secret: ev.secret, fp: ev.fp,
+                    port: ev.port, hosts: hosts, error: "" };
+                return;
+            }
+        } else if (ev.ev === "pcPairClosed") {
+            // A cancelled window's close event can arrive after the next request starts.
+            if (!opening || !pcWindowTimer.running) return;
+        } else {
+            const ok = ev.ev === "pcPaired";
+            // An incoming pairing has no req. Only the dialing phone gets a result.
+            if (opening !== (ev.req === undefined)) return;
+            if (dev && !opening) sendToPhone(dev, ok
+                ? { t: "pcPairResult", id: id, ok: true, name: ev.name }
+                : { t: "pcPairResult", id: id, ok: false, code: ev.code });
+            if (ok) {
+                statusMessage(`Linked with PC ${ev.name ?? ""}`, false);
+                if (!dev) pcLinked();
+            } else {
+                statusMessage(`PC link failed (${ev.code ?? "error"})`, true);
+            }
+        }
+        _resetPcRequest(dev ? "" : ev.err || ev.code || ev.reason);
         _syncDaemon();
     }
 
     function discoverPcs() {
+        if (!helperInstalled || !featureEnabled || pcDiscovering) return;
         pcDiscovering = true;
-        if (helperReady) _sendOp({ op: "pcDiscover" });
-        else {
-            _pendingOps.push({ op: "pcDiscover" });
-            _syncDaemon();
-        }
-    }
-
-    function joinPcCode(fp, hosts, port, secret, name) {
-        const cleanSecret = String(secret ?? "").trim();
-        if (!cleanSecret) return;
-        const req = _nextPcReq++;
-        const op = {
-            op: "pcPairJoin",
-            req: req,
-            fp: String(fp ?? ""),
-            hosts: Array.isArray(hosts) ? hosts : [String(hosts)],
-            port: Number(port ?? 47210),
-            secret: cleanSecret,
-            name: String(name ?? "Peer PC")
-        };
-        if (helperReady) _sendOp(op);
-        else {
-            pcPairingRequested = true;
-            _pendingOps.push(op);
-            _syncDaemon();
-        }
+        _sendOp({ op: "pcDiscover" });
     }
 
     function wakePc(fp) {
@@ -1254,35 +1325,12 @@ Singleton {
         } else if (kind === "pcDisconnected") {
             pcConnectedIds = pcConnectedIds.filter(fp => fp !== ev.pc);
             if (anyConnected) _broadcastHello();
-        } else if (kind === "pcPairOpen") {
-            if (ev.err) {
-                pcPairState = { active: false, secret: "", fp: "", port: 0, name: "", hosts: [], error: ev.err };
-                pcPairingRequested = false;
-            } else {
-                pcPairState = {
-                    active: true,
-                    secret: ev.secret ?? "",
-                    fp: ev.fp ?? "",
-                    port: ev.port ?? 47210,
-                    name: ev.name ?? "",
-                    hosts: ev.hosts ?? [],
-                    error: ""
-                };
-            }
-        } else if (kind === "pcPaired") {
-            pcPairingRequested = false;
-            pcPairState = { active: false, secret: "", fp: "", port: 0, name: "", hosts: [], error: "" };
-            statusMessage(`Linked with PC ${ev.name ?? ""}`, false);
-        } else if (kind === "pcPairFailed") {
-            pcPairingRequested = false;
-            pcPairState = Object.assign({}, pcPairState, { active: false, error: ev.code ?? "failed" });
-            statusMessage(`PC link failed (${ev.code ?? "error"})`, true);
-        } else if (kind === "pcPairClosed") {
-            pcPairingRequested = false;
-            pcPairState = Object.assign({}, pcPairState, { active: false, secret: "" });
+        } else if (kind === "pcPairOpen" || kind === "pcPaired" || kind === "pcPairFailed" || kind === "pcPairClosed") {
+            _handlePcPairEvent(ev);
         } else if (kind === "pcFound") {
             pcDiscovering = false;
             pcFound = ev.list ?? [];
+            _syncDaemon();
         } else if (kind === "pcMsg") {
             _handlePcMessage(ev.pc, ev.m ?? {});
         } else if (kind === "pcWoke") {
@@ -1348,13 +1396,14 @@ Singleton {
         }
         _sendHelloAndTopics(ev.dev);
         if ((cfg.notifications?.enable ?? true)) sendToPhone(ev.dev, { t: "get", what: "notifs" });
-        if ((cfg.clipboard?.enable ?? true) && Quickshell.clipboardText) {
+        if ((cfg.clipboard?.enable ?? true) && Quickshell.clipboardText && !parsePcInvite(Quickshell.clipboardText)) {
             sendToPhone(ev.dev, { t: "clip", text: String(Quickshell.clipboardText) });
         }
         IiLinkUsbService.refreshDevices();
     }
 
     function _onDeviceDisconnected(devId) {
+        if (_pcRequest?.dev === devId) cancelPcPairing();
         connectedDevices = connectedDevices.filter(d => d.id !== devId);
         allNotifications = allNotifications.filter(n => n.devId !== devId);
         allNotifApps = allNotifApps.filter(a => a.devId !== devId);
@@ -1401,6 +1450,8 @@ Singleton {
             if (caps.includes("wallSync") && (cfg.wallSync?.enable ?? true)) {
                 _scheduleWallSync();
             }
+        } else if (t === "pcPairOpen" || t === "pcPairJoin") {
+            if (dev) _phonePcPair(devId, m);
         } else if (t === "get") {
             if (m.what === "wallpaper") {
                 _sendWallSave(devId);
@@ -2541,6 +2592,12 @@ Singleton {
             root.helperReady = false;
             root.pairingActive = false;
             root.connectedDevices = [];
+            root.pcConnectedIds = [];
+            root.pcDiscovering = false;
+            if (root.pcPairingRequested) {
+                root._pendingOps = root._pendingOps.filter(op => op.req !== root._pcRequest.req);
+                root._resetPcRequest("offline");
+            }
             if (root.wantsDaemon) {
                 restartTimer.interval = root._restartBackoffMs;
                 root._restartBackoffMs = Math.min(15000, root._restartBackoffMs * 2);
@@ -2617,12 +2674,18 @@ Singleton {
     }
 
     Timer {
+        id: pcWindowTimer
+        interval: 120000 // Matches pclink::PAIR_WINDOW. The helper only checks expiry on a dial.
+        onTriggered: root.cancelPcPairing("expired")
+    }
+
+    Timer {
         id: clipDebounceTimer
         interval: 250
         repeat: false
         onTriggered: {
             const txt = String(Quickshell.clipboardText ?? "");
-            if (txt.length === 0 || txt === root._lastClipText) return;
+            if (txt.length === 0 || txt === root._lastClipText || root.parsePcInvite(txt)) return;
             if (Date.now() - root._lastRemoteClipMs < 1500 && txt === root._lastRemoteClipText) return;
             root._lastClipText = txt;
             if (root.anyConnected && (root.cfg.clipboard?.enable ?? true)) {
@@ -2711,11 +2774,15 @@ Singleton {
     }
 
     Connections {
-        target: Config.options?.iiTools ?? null
+        target: root.cfg
         function onEnableChanged() { root._syncDaemon(); }
         function onAwayFromHomeChanged() { root._broadcastHello(); }
         function onWakeOnLanChanged() { root._broadcastHello(); }
-        function onPcLinkChanged() { root._sendConfigOp(); root._broadcastHello(); }
+        function onPcLinkChanged() {
+            if (!root.cfg.pcLink) root.cancelPcPairing("disabled");
+            root._sendConfigOp();
+            root._broadcastHello();
+        }
     }
 
     // ══════════════════════════════════════════════════════════════════════════
@@ -2725,6 +2792,13 @@ Singleton {
     IpcHandler {
         target: "iiLink"
         function pair() { root.openPairing(); }
+        function pcOpen(): string { return root.openPcCode() || "opening"; }
+        function pcInvite(): string { return root.pcInvite(); }
+        function pcClose() { if (root.pcOpening) root.cancelPcPairing(); }
+        function pcJoin(invite: string): string {
+            const p = root.parsePcInvite(invite);
+            return p ? root.joinPcCode(p.fp, p.addr, p.port, p.secret) || "joining" : "bad_arg";
+        }
         function cancelPairing() { root.cancelPairing(); }
         function unpair(id: string) { root.unpairDevice(id); }
         function ping() { root.pingPhone(); }
@@ -2746,6 +2820,8 @@ Singleton {
                 })),
                 pcPeers: root.pcPeers.length,
                 pcConnected: root.pcConnectedIds.length,
+                pcPairing: root.pcPairState.active ? "hosting" : root.pcOpening ? "opening" : root.pcJoining ? "joining" : "idle",
+                pcPairError: root.pcPairState.error,
                 tailscaleRoute: TailscaleService.connected ? TailscaleService.selfNode?.ip ?? "" : ""
             });
         }
