@@ -62,6 +62,8 @@ Item { // Bar content region
         onScrollDown: Brightness.decreaseBrightness()
         onScrollUp: Brightness.increaseBrightness()
         onMovedAway: GlobalStates.osdBrightnessOpen = false
+        onPressed: GlobalStates.sidebarLeftOpen = !GlobalStates.sidebarLeftOpen
+
         // Visual content
         ScrollHint {
             reveal: barLeftSideMouseArea.hovered
@@ -77,8 +79,14 @@ Item { // Bar content region
             anchors.fill: parent
             spacing: 0
 
-            ActiveWindow {
+            LeftSidebarButton {
+                Layout.alignment: Qt.AlignLeft | Qt.AlignVCenter
                 Layout.leftMargin: Appearance.rounding.screenRounding
+                colBackground: barLeftSideMouseArea.hovered ? Appearance.colors.colLayer1Hover : ColorUtils.transparentize(Appearance.colors.colLayer1Hover, 1)
+            }
+
+            ActiveWindow {
+                Layout.leftMargin: 10
                 Layout.rightMargin: Appearance.rounding.screenRounding
                 Layout.fillWidth: true
                 Layout.fillHeight: true

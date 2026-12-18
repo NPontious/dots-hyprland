@@ -4,7 +4,6 @@ import qs
 import qs.services
 import qs.modules.common
 import qs.modules.common.widgets
-import qs.modules.ii.sidebarRight.phone
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -12,24 +11,19 @@ import Quickshell
 import Quickshell.Io
 
 /**
- * Right-sidebar Phone integration tab (`ii-tools` / `iilink/1`).
+ * Phone integration for the left sidebar (`ii-tools` / `iilink/1`).
  * Keeps idle footprint zero unless paired devices exist or pairing is opened.
  */
 Item {
     id: root
 
-    property int subTabIndex: 0 // 0: Quick, 1: Filters, 2: Stats, 3: Hosts
     property string appFilterQuery: ""
     property string dialDraft: ""
     property string manualFilePath: ""
     property bool showManualFileInput: false
 
-    readonly property bool statsTabVisible: (
-        GlobalStates.sidebarRightOpen &&
-        Persistent.states?.sidebar?.bottomGroup?.tab >= 0 &&
-        !Persistent.states?.sidebar?.bottomGroup?.collapsed &&
-        tabBar.currentIndex === 2
-    )
+    readonly property bool statsTabVisible: GlobalStates.sidebarLeftOpen
+        && IiLinkService.helperInstalled && tabBar.currentIndex === 2
 
     onStatsTabVisibleChanged: IiLinkService.setPhonePerfSubscribed(statsTabVisible)
     Component.onCompleted: IiLinkService.probeEnvironment()

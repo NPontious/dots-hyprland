@@ -6,7 +6,6 @@ import qs.modules.ii.sidebarRight.calendar
 import qs.modules.ii.sidebarRight.agentUsage
 import qs.modules.ii.sidebarRight.pomodoro
 import qs.modules.ii.sidebarRight.tailscaleMachines
-import qs.modules.ii.sidebarRight.phone
 import QtQuick
 import QtQuick.Layouts
 
@@ -16,7 +15,11 @@ Rectangle {
     color: Appearance.colors.colLayer1
     clip: true
     implicitHeight: collapsed ? collapsedBottomWidgetGroupRow.implicitHeight : 460
-    property int selectedTab: Persistent.states.sidebar.bottomGroup.tab
+    property int selectedTab: {
+        const saved = Persistent.states.sidebar.bottomGroup.tab;
+        // The former Phone tab may still be selected in saved layouts.
+        return saved >= 0 && saved < root.tabs.length ? saved : 0;
+    }
     property int previousIndex: -1
     property bool collapsed: Persistent.states.sidebar.bottomGroup.collapsed
     property var tabs: [
@@ -43,12 +46,6 @@ Rectangle {
             "name": Translation.tr("Tailscale"),
             "icon": "vpn_lock",
             "widget": "tailscaleMachines/TailscaleWidget.qml"
-        },
-        {
-            "type": "phone",
-            "name": Translation.tr("Phone"),
-            "icon": "smartphone",
-            "widget": "phone/PhoneWidget.qml"
         },
     ]
 

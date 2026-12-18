@@ -57,11 +57,18 @@ Item { // Bar content region
         onScrollDown: Brightness.decreaseBrightness()
         onScrollUp: Brightness.increaseBrightness()
         onMovedAway: GlobalStates.osdBrightnessOpen = false
+        onPressed: GlobalStates.sidebarLeftOpen = !GlobalStates.sidebarLeftOpen
 
         ColumnLayout { // Content
             id: topSectionColumnLayout
             anchors.fill: parent
             spacing: 10
+
+            Bar.LeftSidebarButton {
+                Layout.alignment: Qt.AlignHCenter
+                Layout.topMargin: (Appearance.sizes.baseVerticalBarWidth - implicitWidth) / 2 + Appearance.sizes.hyprlandGapsOut
+                colBackground: barTopSectionMouseArea.hovered ? Appearance.colors.colLayer1Hover : ColorUtils.transparentize(Appearance.colors.colLayer1Hover, 1)
+            }
 
             Item {
                 Layout.fillHeight: true

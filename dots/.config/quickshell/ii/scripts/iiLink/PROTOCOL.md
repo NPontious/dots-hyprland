@@ -95,7 +95,7 @@ After `authOk` every frame is a JSON object with a `t` field:
 | phone → shell | `{"t":"sub","what":"focus","on":true}` → `{"t":"focus","class":"firefox","open":["firefox","kitty"]}` | cap `deckFocus` (with `deck`). Deck profiles: the phone subscribes only while its deck is on screen and has a folder bound to apps (or one is being edited). `class` is the focused window's Wayland app id (`""` when none), `open` the classes of every window; pushed on change, held 120 ms so a focus move does not bounce the deck. The phone matches the class (case-insensitive) against the folders' `match` lists, which live on the phone. |
 | shell → phone | `{"t":"handoff","url":"https://…","title","artist","app","position":ms}` | cap `handoff` (phone) with `pcMedia`. The PC locked while a web page played (`xesam:url`, http/https only); the phone posts a notification that opens the page at `position` (YouTube `t=`, Twitch `t=`, Vimeo `#t=`) and pauses the PC's player with `cmd pcMedia {a:"pause"}`. `pcMedia` also carries `url`, so the phone's media card has a "Continue on phone" button any time. Off with `iiTools.handoff.onLock`. |
 | shell → phone | file, purpose `wallSync` (name = hash of the wallpaper path) | Cap `wallSync` (phone, off by default: "Use the PC's wallpaper"). The desktop wallpaper as a JPEG of at most 3840 px (a video's first frame), made once per image (`<state>/wallsync/`), sent when the wallpaper changes and when such a phone connects. The phone keeps it and hands it to its own wallpaper app (One UI's *Set as wallpaper*, else the launcher's or the system's cropper), whose dialog crops it and sets home, lock or both: at once with the app on screen, else from a notification. It does not ask twice for the same name, and lists the one it keeps in `caps.have.wallSync`, which the shell does not send again. `iiTools.wallSync.enable` turns the sending off. |
-| phone → shell | `media` gains `"url":"https://…"` | Only when the phone's app gives the track a web page (an http(s) `METADATA_KEY_MEDIA_URI`/`MEDIA_ID`, or a Spotify track/episode URI turned into its open.spotify.com page). The helper publishes it as `xesam:url` on the phone's MPRIS player; the phone tab's media card then shows *Continue on PC*, which opens the page at the playing position (`IiLinkService.continueOnPc`) and pauses the phone. |
+| phone → shell | `media` gains `"url":"https://…"` | Only when the phone's app gives the track a web page (an http(s) `METADATA_KEY_MEDIA_URI`/`MEDIA_ID`, or a Spotify track/episode URI turned into its open.spotify.com page). The helper publishes it as `xesam:url` on the phone's MPRIS player. |
 | phone → shell | `{"t":"get","what":"wallpaper"}` → file, purpose `wallSave` | Cap `wallSave` (shell, with `iiTools.wallSync.enable`). The app's *Save the PC's wallpaper* button: the same 3840 px JPEG as `wallSync`, uncropped, filed by the phone in Pictures/ii tools so the user can crop or move it. `{"t":"err","code":"unavailable"}` when it cannot be made. |
 | shell → phone | `{"t":"display","monitor","brightness":0–1\|-1,"floor","night":bool,"temp":K,"auto":bool}` | cap `display` (with `remote`). The focused monitor's brightness (`Brightness`: backlight or DDC/CI; -1 when it cannot be read; `floor` is the lowest the shell allows) and the night light. Pushed whole on change (≤ 16/s) only after `sub display`, which the phone sends while the remote screen is open. Commands: `cmd brightness` (arg 0–1), `cmd night` (arg bool, a manual toggle like the quick toggle), `cmd nightTemp` (arg 1200–6500 K, writes `light.night.colorTemperature`). |
 | phone → shell | `{"t":"caps","caps":["calls"],"have":{"look":["<md5>"],"wallSync":["<md5>"],"pcMediaArt":["<md5>"],"voiceAvatar":["<id>_<hash>"]}}` | What this phone does for the PC. Sent on connect and when it changes. `have` (shell cap `have`) lists the images the phone kept from earlier connections: the shell sends only the topic for those, not the file again (a reconnect used to cost the 3840 px wallpaper each time). Older phones send no `have` and get every file. |
@@ -339,9 +339,9 @@ Needs `voice` in the shell's `caps` (Settings → ii tools → Voice console, `i
 
 ## Phone performance
 
-The reverse of the performance panel: the phone's own load for the Stats tab of the
-Phone tab's bottom group. The phone announces `phonePerf` in its `caps` (while it
-shares its data); without it the tab does not exist.
+In the ii shell, open the phone sidebar with **Super+A** or the phone icon and
+select **Stats** to see the phone's own load. The phone announces `phonePerf`
+in its `caps` while sharing this data.
 
 | Direction | Message | |
 | --- | --- | --- |
@@ -356,10 +356,9 @@ whole phone, `label` the app's name); `health`, `storage` and `hal` (the thermal
 named sensors) refresh about once a minute. Absent without Shizuku: the shell shows what it
 has.
 
-## The Phone tab's actions
+## Phone sidebar actions
 
-KdeConnectService lists the paired phone as a device, `iitools:<id>`, and sends its
-actions here instead of to KDE Connect:
+The left sidebar uses `IiLinkService` to send actions to the selected phone.
 
 | Direction | Message | |
 | --- | --- | --- |

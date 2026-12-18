@@ -126,7 +126,7 @@ Rectangle {
         width: Math.min(parent.width - 20, 320)
         implicitHeight: cardCol.implicitHeight + 24
         radius: Appearance.rounding.large
-        color: Appearance.colors.colSurfaceContainerHigh
+        color: Appearance.m3colors.m3surfaceContainerHigh
         border.width: 1
         border.color: Appearance.colors.colOutlineVariant
 

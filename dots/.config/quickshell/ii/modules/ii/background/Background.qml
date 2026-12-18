@@ -153,7 +153,7 @@ Variants {
                     }
                     if (Config.options.background.parallax.enableSidebar) {
                         let sidebarFraction = bgRoot.parallaxRation / bgRoot.workspaceChunkSize / 2;
-                        usedFraction += (sidebarFraction * GlobalStates.sidebarRightOpen);
+                        usedFraction += sidebarFraction * (GlobalStates.sidebarRightOpen - GlobalStates.sidebarLeftOpen);
                     }
                     return Math.max(0, Math.min(1, usedFraction));
                 }
